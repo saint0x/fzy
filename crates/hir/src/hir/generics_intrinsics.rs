@@ -414,6 +414,13 @@ pub(crate) fn substitute_typevars_in_stmts(stmts: &mut [Stmt], bindings: &BTreeM
     fn substitute_expr(expr: &mut Expr, bindings: &BTreeMap<String, Type>) {
         match expr {
             Expr::Call { callee, args } => {
+                if let Some(receiver) = bindings.get("Self") {
+                    if let Some(tail) = callee.strip_prefix("Self.") {
+                        *callee = format!("{receiver}.{tail}");
+                    } else if let Some(tail) = callee.strip_prefix("Self::") {
+                        *callee = format!("{receiver}::{tail}");
+                    }
+                }
                 let current = callee.clone();
                 let (base, explicit) = split_generic_callee(&current);
                 if let Some(explicit) = explicit {
@@ -429,12 +436,31 @@ pub(crate) fn substitute_typevars_in_stmts(stmts: &mut [Stmt], bindings: &BTreeM
             }
             Expr::UnsafeBlock { body, .. } => substitute_typevars_in_stmts(body, bindings),
             Expr::FieldAccess { base, .. } => substitute_expr(base, bindings),
-            Expr::StructInit { fields, .. } => {
+            Expr::StructInit { name, fields } => {
+                if let Some(ty) = bindings.get(name) {
+                    *name = ty.to_string();
+                }
                 for (_, value) in fields {
                     substitute_expr(value, bindings);
                 }
             }
-            Expr::EnumInit { payload, .. } | Expr::Tuple(payload) | Expr::ArrayLiteral(payload) => {
+            Expr::EnumInit {
+                enum_name,
+                payload,
+                named_payload,
+                ..
+            } => {
+                if let Some(ty) = bindings.get(enum_name) {
+                    *enum_name = ty.to_string();
+                }
+                for value in payload {
+                    substitute_expr(value, bindings);
+                }
+                for (_, value) in named_payload {
+                    substitute_expr(value, bindings);
+                }
+            }
+            Expr::Tuple(payload) | Expr::ArrayLiteral(payload) => {
                 for value in payload {
                     substitute_expr(value, bindings);
                 }
@@ -530,12 +556,14 @@ pub(crate) fn substitute_typevars_in_stmts(stmts: &mut [Stmt], bindings: &BTreeM
                 substitute_expr(base, bindings);
                 substitute_expr(index, bindings);
             }
-            Expr::Int(_)
-            | Expr::Float { .. }
-            | Expr::Char(_)
-            | Expr::Bool(_)
-            | Expr::Str(_)
-            | Expr::Ident(_) => {}
+            Expr::Ident(name) => {
+                if let Some(receiver) = bindings.get("Self") {
+                    if let Some(tail) = name.strip_prefix("Self::") {
+                        *name = format!("{receiver}::{tail}");
+                    }
+                }
+            }
+            Expr::Int(_) | Expr::Float { .. } | Expr::Char(_) | Expr::Bool(_) | Expr::Str(_) => {}
         }
     }
 
@@ -602,7 +630,8 @@ pub(crate) fn substitute_typevars_in_stmts(stmts: &mut [Stmt], bindings: &BTreeM
                     substitute_expr(&mut arm.value, bindings);
                 }
             }
-            Stmt::Break(_) | Stmt::Continue => {}
+            Stmt::Break(Some(value)) => substitute_expr(value, bindings),
+            Stmt::Break(None) | Stmt::Continue => {}
         }
     }
 }
@@ -841,6 +870,9 @@ pub(crate) fn substitute_typevars(ty: &Type, bindings: &BTreeMap<String, Type>) 
                 .map(|item| substitute_typevars(item, bindings))
                 .collect(),
         ),
+        Type::Named { name, args } if args.is_empty() && bindings.contains_key(name) => {
+            bindings[name].clone()
+        }
         Type::Named { name, args } => Type::Named {
             name: name.clone(),
             args: args

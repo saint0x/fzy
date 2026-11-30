@@ -35,5 +35,5 @@ Rules:
 - Traits and generics in `core_v1` are governed by `docs/traits-generics-contract-v1.md`.
 - Supported generic surface in `core_v1`: generic declarations/usages across structs/enums/functions/methods/trait headers/impl headers, with common call-site inference and explicit specialization support.
 - Supported trait surface in `core_v1`: concrete impl targets, associated types/constants, strict conformance/coherence checks, canonical method dispatch contract.
-- Unsupported trait/generic shapes in `core_v1` are hard-rejected with diagnostics (for example trait default method bodies and generic trait methods).
+- Trait methods support defaults, generic parameters, async, and unsafe modifiers under checked override contracts. Invalid bodies, signatures, bounds, and modifiers are rejected before lowering.
 - Macro model in `core_v1` is constrained to supported attributes (`#[repr(...)]`, `#[ffi_panic(...)]`); broader macro expansion remains out of scope.

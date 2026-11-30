@@ -171,8 +171,34 @@ pub struct TraitConst {
 #[derive(Debug, Clone)]
 pub struct TraitMethod {
     pub name: String,
+    pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub return_type: Type,
+    pub body: Option<Vec<Stmt>>,
+    pub is_async: bool,
+    pub is_unsafe: bool,
+}
+
+impl TraitMethod {
+    pub fn as_function(&self) -> Function {
+        Function {
+            name: self.name.clone(),
+            link_name: None,
+            generics: self.generics.clone(),
+            params: self.params.clone(),
+            return_type: self.return_type.clone(),
+            body: self.body.clone().unwrap_or_default(),
+            is_async: self.is_async,
+            is_unsafe: self.is_unsafe,
+            unsafe_meta: None,
+            is_pub: false,
+            is_pubext: false,
+            is_extern: false,
+            execution_space: ExecutionSpace::Host,
+            abi: None,
+            ffi_panic: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

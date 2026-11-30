@@ -246,44 +246,70 @@ pub(super) fn emit_native_artifact_llvm(
     std::fs::write(&ll_path, llvm_ir)
         .with_context(|| format!("failed writing llvm ir: {}", ll_path.display()))?;
 
+    // IR-only compatibility flags must never reach the C/Objective-C frontend.
+    // Clang 14's legacy opaque-pointer mode can crash its optimized C pipeline.
+    let object_path = build_dir.join(format!("{artifact_stem}.llvm.o"));
+    let shim_object_path = build_dir.join(format!("{artifact_stem}.llvm.runtime.o"));
     let candidates = linker_candidates();
     let mut errors = Vec::new();
-    for tool in candidates {
-        let mut cmd = Command::new(&tool);
-        if let Err(error) = configure_llvm_ir_compiler(&mut cmd, &tool) {
+    let mut compiled = false;
+    for tool in &candidates {
+        let mut cmd = Command::new(tool);
+        if let Err(error) = configure_llvm_ir_compiler(&mut cmd, tool) {
             errors.push(error.to_string());
             continue;
         }
-        cmd.arg("-x")
-            .arg("ir")
+        cmd.args(["-x", "ir"])
             .arg(&ll_path)
-            .arg("-x")
-            .arg(runtime_shim_language_arg(lowered_fir))
-            .arg(&runtime_shim_path)
+            .args(["-c", "-fPIC", "-o"])
+            .arg(&object_path);
+        apply_target_link_flags(&mut cmd);
+        apply_profile_optimization_flags(&mut cmd, profile, manifest);
+        apply_pgo_flags(&mut cmd)?;
+        match cmd.output() {
+            Ok(output) if output.status.success() => {
+                compiled = true;
+                break;
+            }
+            Ok(output) => errors.push(format!(
+                "{tool} failed compiling LLVM object: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Err(error) => errors.push(format!("{tool} unavailable: {error}")),
+        }
+    }
+    if !compiled {
+        bail!("failed compiling LLVM object: {}", errors.join("\n"));
+    }
+    compile_runtime_shim_object(
+        &runtime_shim_path,
+        &shim_object_path,
+        profile,
+        manifest,
+        native_runtime_shim_uses_objc(lowered_fir),
+    )?;
+    for tool in candidates {
+        let mut cmd = Command::new(&tool);
+        cmd.arg(&object_path)
+            .arg(&shim_object_path)
             .arg("-o")
-            .arg(&bin_path);
+            .arg(&bin_path)
+            .args(["-pthread", "-lm"]);
         apply_target_link_flags(&mut cmd);
         apply_gpu_backend_link_args(&mut cmd, lowered_fir);
         apply_manifest_link_args(&mut cmd, manifest);
-        apply_profile_optimization_flags(&mut cmd, profile, manifest);
         apply_extra_linker_args(&mut cmd);
         apply_pgo_flags(&mut cmd)?;
-
         match cmd.output() {
             Ok(output) if output.status.success() => {
                 write_native_artifact_cache_key(&cache_marker, &cache_key)?;
                 return Ok(bin_path);
             }
-            Ok(output) => {
-                errors.push(format!(
-                    "{} failed: {}",
-                    tool,
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-            Err(err) => {
-                errors.push(format!("{tool} unavailable: {err}"));
-            }
+            Ok(output) => errors.push(format!(
+                "{tool} failed linking LLVM executable: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Err(error) => errors.push(format!("{tool} unavailable: {error}")),
         }
     }
 

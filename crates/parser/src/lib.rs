@@ -200,6 +200,7 @@ pub struct ModuleAnalysis {
     pub module: Option<Module>,
     pub diagnostics: Vec<Diagnostic>,
     pub identifiers: Vec<IdentifierLexeme>,
+    pub function_declarations: Vec<IdentifierLexeme>,
 }
 
 impl ModuleAnalysis {
@@ -230,6 +231,7 @@ pub fn analyze_module(source: &str, module_name: &str) -> ModuleAnalysis {
                 Some("provide at least one declaration".to_string()),
             )],
             identifiers: Vec::new(),
+            function_declarations: Vec::new(),
         };
     }
 
@@ -237,6 +239,23 @@ pub fn analyze_module(source: &str, module_name: &str) -> ModuleAnalysis {
     let tokens = lexer.lex();
     let mut diagnostics = std::mem::take(&mut lexer.diagnostics);
     let identifiers = std::mem::take(&mut lexer.identifiers);
+    let function_declarations = tokens
+        .windows(2)
+        .filter_map(|pair| {
+            if !matches!(pair[0].kind, TokenKind::KwFn) {
+                return None;
+            }
+            let TokenKind::Ident(name) = &pair[1].kind else {
+                return None;
+            };
+            Some(IdentifierLexeme {
+                name: name.to_string(),
+                line: pair[1].line.saturating_sub(1),
+                col: pair[1].col.saturating_sub(1),
+                len: name.len(),
+            })
+        })
+        .collect();
     let mut parser = Parser::new(tokens, module_name);
     let module = parser.parse_module();
     diagnostics.extend(parser.diagnostics);
@@ -247,6 +266,7 @@ pub fn analyze_module(source: &str, module_name: &str) -> ModuleAnalysis {
         module: Some(module),
         diagnostics,
         identifiers,
+        function_declarations,
     }
 }
 

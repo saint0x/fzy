@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 
 #[path = "lsp/core_surface.rs"]
 mod core_surface;
+#[path = "lsp/trait_surface.rs"]
+mod trait_surface;
 
 use crate::command::{resolve_diagnostic_explain, LSP_DIAGNOSTIC_DATA_SCHEMA_VERSION};
 use crate::pipeline::{
@@ -94,6 +96,7 @@ struct SignatureParam {
 
 #[derive(Debug, Clone)]
 struct FunctionSignature {
+    generics: Vec<String>,
     params: Vec<SignatureParam>,
     return_type: Option<String>,
 }
@@ -109,6 +112,8 @@ enum DeclKeywordKind {
 
 #[derive(Debug, Clone)]
 struct SemanticDecl {
+    rename_family: Option<String>,
+    method_receiver: Option<String>,
     name: String,
     kind: String,
     detail: String,
@@ -153,6 +158,21 @@ fn function_detail(function: &ast::Function) -> String {
     detail.push_str(function.execution_space.as_str());
     detail.push_str(" fn ");
     detail.push_str(&function.name);
+    if !function.generics.is_empty() {
+        detail.push_str(&format!(
+            "<{}>",
+            function
+                .generics
+                .iter()
+                .map(|item| if item.bounds.is_empty() {
+                    item.name.clone()
+                } else {
+                    format!("{}: {}", item.name, item.bounds.join(" + "))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     detail.push('(');
     detail.push_str(
         &function
@@ -179,7 +199,15 @@ fn signature_label_for_decl(decl: &SemanticDecl) -> String {
     format!(
         "{} fn {}({}){}",
         prefix,
-        decl.name,
+        format!(
+            "{}{}",
+            decl.name,
+            if signature.generics.is_empty() {
+                String::new()
+            } else {
+                format!("<{}>", signature.generics.join(", "))
+            }
+        ),
         signature
             .params
             .iter()
@@ -354,6 +382,11 @@ fn build_semantic_file(path: &Path, text: &str) -> SemanticFile {
             match item {
                 ast::Item::Function(function) => {
                     let signature = FunctionSignature {
+                        generics: function
+                            .generics
+                            .iter()
+                            .map(|item| item.name.clone())
+                            .collect(),
                         params: function
                             .params
                             .iter()
@@ -553,6 +586,13 @@ fn build_semantic_file(path: &Path, text: &str) -> SemanticFile {
                 }
             }
         }
+        trait_surface::add_methods(
+            &module,
+            &analysis.function_declarations,
+            &mut decls,
+            &mut decl_types,
+            &mut scopes,
+        );
     }
 
     scopes[0].end_line = text.lines().count().saturating_add(1);
@@ -594,6 +634,8 @@ fn declare_symbol(
     let id = decls.len();
     let ty = info.ty.clone();
     decls.push(SemanticDecl {
+        rename_family: None,
+        method_receiver: None,
         name: info.name,
         kind: info.kind,
         detail: info.detail,
@@ -1354,6 +1396,12 @@ pub fn hover_for_symbol(path: &Path, symbol: &str) -> Result<Value> {
     if let Some(info) = info {
         return Ok(info);
     }
+    if let Some(found) = index_semantic_symbols_from_paths(&parsed.module_paths)?
+        .into_iter()
+        .find(|entry| entry.symbol == symbol)
+    {
+        return Ok(json!({"symbol": symbol, "kind": found.kind, "signature": found.detail}));
+    }
     core_surface::hover(symbol)?.ok_or_else(|| anyhow!("symbol `{symbol}` not found"))
 }
 
@@ -1367,6 +1415,9 @@ pub fn rename_on_disk(path: &Path, from: &str, to: &str) -> Result<RenameSummary
     let is_declared = symbols.iter().any(|entry| entry.symbol == from);
     if !is_declared {
         bail!("rename target `{from}` is not a declared semantic symbol");
+    }
+    if from.contains('.') {
+        return trait_surface::rename_on_disk(&parsed.module_paths, from, to);
     }
     let mut changed_files = Vec::new();
     let mut replacements = 0usize;
@@ -1797,15 +1848,11 @@ fn lsp_completion(ws: &WorkspaceState, params: &Value) -> Result<Value> {
                 .map(|(namespace, _)| (namespace.to_string(), name.col))
         })
         .filter(|(namespace, _)| {
-            semantics
-                .files
-                .iter()
-                .filter(|file| file.read_only)
-                .any(|file| {
-                    file.decls
-                        .iter()
-                        .any(|decl| decl.name.starts_with(&format!("{namespace}.")))
-                })
+            semantics.files.iter().any(|file| {
+                file.decls
+                    .iter()
+                    .any(|decl| decl.name.starts_with(&format!("{namespace}.")))
+            })
         });
     let mut ranked = Vec::<(usize, usize, String, usize, String)>::new();
     let mut seen = BTreeSet::<String>::new();
@@ -1843,7 +1890,11 @@ fn lsp_completion(ws: &WorkspaceState, params: &Value) -> Result<Value> {
         })
         .collect::<Vec<_>>();
 
-    for api_file in semantics.files.iter().filter(|file| file.read_only) {
+    for api_file in semantics
+        .files
+        .iter()
+        .filter(|file| file.read_only || member.is_some())
+    {
         for decl in api_file.decls.iter().filter(|decl| decl.scope_id == 0) {
             if let Some((namespace, _)) = &member {
                 if !decl.name.starts_with(&format!("{namespace}.")) {
@@ -2104,8 +2155,9 @@ fn lsp_rename(ws: &WorkspaceState, params: &Value) -> Result<Value> {
         .get("newName")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("rename missing newName"))?;
-    if new_name.trim().is_empty() {
-        bail!("rename newName cannot be empty");
+    let valid_name = parser::parse(&format!("fn {new_name}() {{}}"), "rename").ok().is_some_and(|module| module.items.len() == 1 && matches!(&module.items[0], ast::Item::Function(function) if function.name == new_name));
+    if !valid_name {
+        bail!("rename newName must be a valid language identifier");
     }
     let semantics = workspace_semantics(ws, Some(&uri))?;
     let Some((id, _)) = symbol_target_at_position(&semantics, &uri, line, character) else {
@@ -2114,18 +2166,70 @@ fn lsp_rename(ws: &WorkspaceState, params: &Value) -> Result<Value> {
     if semantics.files[id.file_idx].read_only {
         bail!("core language symbols cannot be renamed");
     }
+    let target = &semantics.files[id.file_idx].decls[id.decl_idx];
+    if target.method_receiver.is_some() || target.rename_family.is_some() {
+        for (file_idx, file) in semantics
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| !file.read_only)
+        {
+            for (decl_idx, decl) in file.decls.iter().enumerate() {
+                if (file_idx == id.file_idx && decl_idx == id.decl_idx)
+                    || (target.rename_family.is_some()
+                        && target.rename_family == decl.rename_family)
+                {
+                    if let Some((receiver, _)) = decl.name.rsplit_once('.') {
+                        let renamed = format!("{receiver}.{new_name}");
+                        if file
+                            .decls
+                            .iter()
+                            .any(|other| other.name == renamed && other.name != decl.name)
+                        {
+                            bail!("rename would conflict with method `{renamed}`");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut locations = Vec::new();
+    for (file_idx, file) in semantics
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| !file.read_only)
+    {
+        for (decl_idx, decl) in file.decls.iter().enumerate() {
+            if (file_idx == id.file_idx && decl_idx == id.decl_idx)
+                || (target.rename_family.is_some() && target.rename_family == decl.rename_family)
+            {
+                locations.extend(locations_for_decl(
+                    &semantics,
+                    GlobalDeclId { file_idx, decl_idx },
+                ));
+            }
+        }
+    }
     let mut changes = BTreeMap::<String, Vec<Value>>::new();
-    for location in locations_for_decl(&semantics, id) {
+    let member_name = target.name.rsplit('.').next().unwrap_or(&target.name);
+    for location in locations {
         let Some(uri) = location.get("uri").and_then(Value::as_str) else {
             continue;
         };
-        let Some(range) = location.get("range").cloned() else {
+        let Some(mut range) = location.get("range").cloned() else {
             continue;
         };
-        changes.entry(uri.to_string()).or_default().push(json!({
-            "range": range,
-            "newText": new_name,
-        }));
+        if target.method_receiver.is_some() || target.rename_family.is_some() {
+            if let Some(end) = range["end"]["character"].as_u64() {
+                range["start"]["character"] = json!(end.saturating_sub(member_name.len() as u64));
+            }
+        }
+        let edit = json!({"range": range, "newText": new_name});
+        let edits = changes.entry(uri.to_string()).or_default();
+        if !edits.contains(&edit) {
+            edits.push(edit);
+        }
     }
     Ok(json!({"changes": changes}))
 }
@@ -2163,12 +2267,10 @@ fn symbol_target_at_position(
             && character < reference.col + reference.len
         {
             for (target_file, candidate) in semantics.files.iter().enumerate() {
-                if let Some((decl_idx, _)) = candidate
-                    .decls
-                    .iter()
-                    .enumerate()
-                    .find(|(_, decl)| decl.scope_id == 0 && decl.name == reference.name)
-                {
+                if let Some((decl_idx, _)) = candidate.decls.iter().enumerate().find(|(_, decl)| {
+                    decl.scope_id == 0
+                        && decl.name == trait_surface::reference_name(file, reference)
+                }) {
                     return Some((
                         GlobalDeclId {
                             file_idx: target_file,
@@ -2216,7 +2318,7 @@ fn locations_for_decl(semantics: &WorkspaceSemantics, id: GlobalDeclId) -> Vec<V
         for reference in file
             .source_names
             .iter()
-            .filter(|reference| reference.name == decl.name)
+            .filter(|reference| trait_surface::reference_name(file, reference) == decl.name)
         {
             if symbol_target_at_position(semantics, &uri, reference.line, reference.col)
                 .is_some_and(|(target, _)| target == id)
@@ -2276,6 +2378,12 @@ fn call_context_at_position(
                 i = end;
                 continue;
             }
+            if b == b'<' && last_ident.is_some() {
+                if let Some(end) = trait_surface::type_args_end(bytes, i) {
+                    i = end;
+                    continue;
+                }
+            }
             match b {
                 b'(' => {
                     if let Some(name) = last_ident.take() {
@@ -2326,6 +2434,11 @@ fn call_arg_positions(source: &str) -> Vec<(String, usize, usize, usize)> {
             let mut cursor = end;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'<' {
+                if let Some(end) = trait_surface::type_args_end(bytes, cursor) {
+                    cursor = end;
+                }
             }
             if cursor >= bytes.len() || bytes[cursor] != b'(' {
                 i = end;
@@ -2435,99 +2548,19 @@ fn index_semantic_symbols_from_paths(paths: &[PathBuf]) -> Result<Vec<LspSymbol>
                 module_path.display()
             )
         })?;
-        let module_name = module_path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or("module");
-        let module = parser::parse(&source, module_name).map_err(|_| {
-            anyhow!(
-                "failed parsing module for semantic lsp index: {}",
-                module_path.display()
-            )
-        })?;
-        for (kind, name, detail) in semantic_decl_symbols(&module) {
-            let (line, col) = find_decl_position(&source, &kind, &name).unwrap_or((0, 0));
+        let file = build_semantic_file(module_path, &source);
+        for decl in file.decls.into_iter().filter(|decl| decl.scope_id == 0) {
             symbols.push(LspSymbol {
-                symbol: name,
-                kind,
+                symbol: decl.name,
+                kind: decl.kind,
                 file: module_path.display().to_string(),
-                line: line + 1,
-                col: col + 1,
-                detail,
+                line: decl.line + 1,
+                col: decl.col + 1,
+                detail: decl.detail,
             });
         }
     }
     Ok(symbols)
-}
-
-fn semantic_decl_symbols(module: &ast::Module) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
-    for item in &module.items {
-        match item {
-            ast::Item::Function(function) => out.push((
-                "function".to_string(),
-                function.name.clone(),
-                function_detail(function),
-            )),
-            ast::Item::Const(item) => out.push((
-                "const".to_string(),
-                item.name.clone(),
-                format!("const {}: {}", item.name, item.ty),
-            )),
-            ast::Item::Static(item) => out.push((
-                "static".to_string(),
-                item.name.clone(),
-                format!("static {}: {}", item.name, item.ty),
-            )),
-            ast::Item::Struct(item) => out.push((
-                "struct".to_string(),
-                item.name.clone(),
-                format!("struct {}", item.name),
-            )),
-            ast::Item::Enum(item) => out.push((
-                "enum".to_string(),
-                item.name.clone(),
-                format!("enum {}", item.name),
-            )),
-            ast::Item::Trait(item) => out.push((
-                "trait".to_string(),
-                item.name.clone(),
-                format!("trait {}", item.name),
-            )),
-            ast::Item::Test(item) => out.push((
-                "test".to_string(),
-                item.name.clone(),
-                format!("test \"{}\"", item.name),
-            )),
-            ast::Item::Impl(_) => {}
-            ast::Item::TypeAlias(item) => out.push((
-                "type".to_string(),
-                item.name.clone(),
-                format!("type {} = {}", item.name, item.ty),
-            )),
-            ast::Item::NewType(item) => out.push((
-                "newtype".to_string(),
-                item.name.clone(),
-                if item.transparent {
-                    format!("newtype {}({}) #[repr(transparent)]", item.name, item.inner)
-                } else {
-                    format!("newtype {}({})", item.name, item.inner)
-                },
-            )),
-        }
-    }
-    out
-}
-
-fn find_decl_position(source: &str, kind: &str, symbol: &str) -> Option<(usize, usize)> {
-    for (line_idx, raw_line) in source.lines().enumerate() {
-        if let Some((found_kind, found_name, col)) = parse_decl_symbol(raw_line) {
-            if found_kind == kind && found_name == symbol {
-                return Some((line_idx, col));
-            }
-        }
-    }
-    None
 }
 
 fn index_symbols_from_paths(paths: &[PathBuf]) -> Result<Vec<LspSymbol>> {

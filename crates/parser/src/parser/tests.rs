@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn supports_trait_associated_items_but_rejects_default_method_bodies() {
+    fn supports_trait_associated_items_and_default_method_bodies() {
         let source = r#"
             trait Show {
                 const TAG: i32;
@@ -554,12 +554,12 @@ mod tests {
                 fn show<T>(v: i32) -> i32 { return v; }
             }
         "#;
-        let diagnostics = parse(source, "trait_v1").expect_err("default bodies should fail");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic
-                .message
-                .contains("trait default method bodies are not supported in v1")
-        }));
+        let module = parse(source, "trait_methods").expect("default bodies should parse");
+        let ast::Item::Trait(definition) = &module.items[0] else {
+            panic!("trait")
+        };
+        assert_eq!(definition.methods[0].generics[0].name, "T");
+        assert!(definition.methods[0].body.is_some());
     }
 
     #[test]
@@ -1851,5 +1851,13 @@ mod tests {
     fn parses_embedded_core_log_module_source() {
         let source = include_str!("../../../../core/src/log.fzy");
         parse(source, "log").expect("embedded core.log module should parse");
+    }
+}
+
+#[test]
+fn incomplete_source_prefixes_terminate_at_eof() {
+    let source = "trait Contract { async fn step<T>(value: T) -> T { return value } } struct Value { count: i32 } impl Contract for Value {} fn main() -> i32 { let value = model.Value { count: 1 }; return Value.step<i32>(value.count) }";
+    for end in 1..=source.len() {
+        let _ = super::analyze_module(&source[..end], "partial");
     }
 }

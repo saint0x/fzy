@@ -3,6 +3,8 @@ use super::*;
 pub(crate) fn native_lowerability_diagnostics(
     module: &ast::Module,
 ) -> Vec<diagnostics::Diagnostic> {
+    let expanded = hir::expand_trait_defaults(module);
+    let module = &expanded;
     let mut diagnostics = Vec::new();
     let pattern_source_functions = collect_pattern_source_function_map_from_module(module);
     let mut variant_keys = BTreeSet::<String>::new();

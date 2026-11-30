@@ -309,7 +309,7 @@ fn resolve_alias_type(ty: &Type, aliases: &HashMap<String, Type>, depth: usize) 
     }
 }
 
-fn resolve_impl_context_type(
+pub fn resolve_impl_context_type(
     ty: &Type,
     self_type: &Type,
     associated_types: &HashMap<String, Type>,
@@ -485,6 +485,10 @@ fn index_module_declarations(module: &Module) -> ModuleDeclIndex {
             associated_consts: Vec::new(),
             methods: vec![ast::TraitMethod {
                 name: "message".to_string(),
+                generics: Vec::new(),
+                body: None,
+                is_async: false,
+                is_unsafe: false,
                 params: vec![ast::Param {
                     name: "self".to_string(),
                     ty: Type::TypeVar("Self".to_string()),
@@ -539,3 +543,7 @@ pub use self::ownership::{count_module_owned_return_transfers, is_allocation_int
 #[cfg(test)]
 #[path = "hir/tests.rs"]
 mod tests;
+
+#[path = "hir/trait_defaults.rs"]
+mod trait_defaults;
+pub use trait_defaults::expand_trait_defaults;

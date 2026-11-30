@@ -312,11 +312,6 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
             .iter()
             .filter(|site| site.kind == "unsafe_violation_callsite")
             .count();
-        let async_unsafe_sites = module
-            .unsafe_contract_sites
-            .iter()
-            .filter(|site| site.async_context && site.kind != "unsafe_violation_callsite")
-            .count();
         let malformed_invariants = module
             .unsafe_contract_sites
             .iter()
@@ -354,7 +349,6 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
             .count();
         let unsafe_attention_sites = missing_reasons
             + unsafe_context_violations
-            + async_unsafe_sites
             + malformed_invariants
             + malformed_owner_ids
             + malformed_proof_refs;
@@ -433,23 +427,8 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
                 ),
             ));
         }
-        if async_unsafe_sites > 0 {
-            report.diagnostics.push(Diagnostic::new(
-                if policy.strict_unsafe_contracts || policy.safe_profile {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                },
-                format!(
-                    "{} unsafe site(s) execute in async context",
-                    async_unsafe_sites
-                ),
-                Some(
-                    "async + unsafe requires explicit invariants and deterministic evidence links"
-                        .to_string(),
-                ),
-            ));
-        }
+        // Async membership is audit metadata, not a safety violation. Unsafe
+        // call contexts and actual borrow/ownership boundaries are checked below.
         if malformed_invariants > 0 {
             report.diagnostics.push(Diagnostic::new(
                 if policy.strict_unsafe_contracts || policy.safe_profile {

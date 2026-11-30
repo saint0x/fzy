@@ -3,15 +3,15 @@
 ## Preferred Patterns
 
 - Use concrete trait impl targets.
-- Keep trait methods signature-only in trait declarations.
+- Use required signatures for implementation-specific behavior and defaults for shared behavior expressed through the trait contract.
 - Prefer generic call inference at call sites; use explicit specialization only when needed (`fn_name<Type>(...)`).
 - Prefer type-qualified trait impl method calls in v1 (`Type.method(...)`).
 - Use associated types/constants to keep trait APIs cohesive when they are part of the trait contract.
 
 ## Avoid
 
-- Default trait method bodies.
-- Generic trait methods.
+- Defaults that rely on concrete implementation fields.
+- Overrides that change declared bounds or async/unsafe modifiers.
 - Ambiguous trait impl coverage for the same trait/type family.
 
 ## Example

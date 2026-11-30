@@ -537,8 +537,8 @@ let ext = path.extension(checkpoint)
 
 ## Traits And Generics (v1 Contract)
 
-- Trait declarations support signature-only methods:
-  - `trait Name { fn method(...) -> ...; }`
+- Trait declarations support required signatures and default bodies:
+  - `trait Name { fn required(...) -> ...; fn defaulted(...) -> ... { ... } }`
 - Trait declarations support associated types/constants:
   - `trait Name { type Item; const LIMIT: i32; ... }`
 - Trait impl declarations support concrete impl targets:
@@ -555,7 +555,7 @@ let ext = path.extension(checkpoint)
 - Impl must not define extra methods not declared by the trait.
 - Method parameter count and parameter types must match trait declaration.
 - Method return type must match trait declaration.
-- In v1, impl methods for trait requirements must not be generic, async, or unsafe.
+- Trait methods may be generic, async, or unsafe. Overrides preserve generic arity/bounds and async/unsafe modifiers; generic parameter names may differ. Defaults are checked against abstract `Self` and inherited when omitted.
 
 ### Trait Coherence (v1)
 
@@ -576,11 +576,6 @@ let ext = path.extension(checkpoint)
 
 - Specialized symbols are canonicalized and deduplicated.
 - Monomorphization enforces recursion-depth and specialization-count limits with explicit diagnostics.
-
-### Hard-Rejected In v1
-
-- Trait default method bodies.
-- Generic trait methods.
 
 ## Arrays And Indexing
 

@@ -778,13 +778,24 @@ impl Parser {
                 let _ = self.consume(&TokenKind::Semi);
                 continue;
             }
+            let mut is_async = false;
+            let mut is_unsafe = false;
+            loop {
+                if !is_async && self.consume(&TokenKind::KwAsync) {
+                    is_async = true;
+                } else if !is_unsafe && self.consume(&TokenKind::KwUnsafe) {
+                    is_unsafe = true;
+                } else {
+                    break;
+                }
+            }
             if !self.consume(&TokenKind::KwFn) {
                 self.push_diag_here("expected `fn` in trait body");
                 self.recover_item();
                 continue;
             }
             let method_name = self.expect_ident("expected trait method name")?;
-            let _method_generics = self.parse_generic_params();
+            let method_generics = self.parse_generic_params();
             if !self.consume(&TokenKind::LParen) {
                 self.push_diag_here("expected `(` after trait method name");
                 return None;
@@ -820,18 +831,20 @@ impl Parser {
             } else {
                 Type::Void
             };
-            if self.at(&TokenKind::LBrace) {
-                self.push_diag_here(
-                    "trait default method bodies are not supported in v1; declare signatures only",
-                );
-                let _ = self.parse_block();
+            let body = if self.at(&TokenKind::LBrace) {
+                Some(self.parse_block()?)
             } else {
                 let _ = self.consume(&TokenKind::Semi);
-            }
+                None
+            };
             methods.push(ast::TraitMethod {
                 name: method_name,
+                generics: method_generics,
                 params,
                 return_type,
+                body,
+                is_async,
+                is_unsafe,
             });
         }
         let _ = self.consume(&TokenKind::RBrace);
@@ -1875,32 +1888,7 @@ impl Parser {
             TokenKind::KwFalse => Expr::Bool(false),
             TokenKind::Str(v) => Expr::Str(v.to_string()),
             TokenKind::KwRpc => Expr::Ident("rpc".to_string()),
-            TokenKind::Ident(name) => {
-                if self.looks_like_struct_initializer() {
-                    let _ = self.consume(&TokenKind::LBrace);
-                    let mut fields = Vec::new();
-                    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-                        let field_name =
-                            self.expect_ident("expected field name in struct initializer")?;
-                        if !self.consume(&TokenKind::Colon) {
-                            self.push_diag_here("expected `:` in struct initializer");
-                            return None;
-                        }
-                        let value = self.parse_expr(0)?;
-                        fields.push((field_name, value));
-                        if !self.consume(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    let _ = self.consume(&TokenKind::RBrace);
-                    Expr::StructInit {
-                        name: name.to_string(),
-                        fields,
-                    }
-                } else {
-                    Expr::Ident(name.to_string())
-                }
-            }
+            TokenKind::Ident(name) => Expr::Ident(name.to_string()),
             TokenKind::LParen => {
                 if self.consume(&TokenKind::RParen) {
                     Expr::Tuple(Vec::new())
@@ -1940,6 +1928,28 @@ impl Parser {
         };
 
         loop {
+            if self.looks_like_struct_initializer() {
+                if let Some(name) = Self::expr_to_callee_name(&expr) {
+                    self.consume(&TokenKind::LBrace);
+                    let mut fields = Vec::new();
+                    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                        let field_name =
+                            self.expect_ident("expected field name in struct initializer")?;
+                        if !self.consume(&TokenKind::Colon) {
+                            self.push_diag_here("expected `:` in struct initializer");
+                            return None;
+                        }
+                        let value = self.parse_expr(0)?;
+                        fields.push((field_name, value));
+                        if !self.consume(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.consume(&TokenKind::RBrace);
+                    expr = Expr::StructInit { name, fields };
+                    continue;
+                }
+            }
             if self.consume(&TokenKind::Dot) {
                 let seg = self.expect_member_name("expected member name after `.`")?;
                 expr = Expr::FieldAccess {
@@ -2539,13 +2549,10 @@ impl Parser {
             self.diagnostics.truncate(diag_len);
             return None;
         }
-        let callee = match expr {
-            Expr::Ident(name) => name.clone(),
-            _ => {
-                self.pos = save;
-                self.diagnostics.truncate(diag_len);
-                return None;
-            }
+        let Some(callee) = Self::expr_to_callee_name(expr) else {
+            self.pos = save;
+            self.diagnostics.truncate(diag_len);
+            return None;
         };
         let rendered = args
             .iter()
@@ -2610,7 +2617,7 @@ impl Parser {
     }
 
     fn at(&self, kind: &TokenKind) -> bool {
-        self.peek().is_some_and(|tok| tok.kind == *kind)
+        self.peek_kind() == kind
     }
 
     fn peek_kind(&self) -> &TokenKind {

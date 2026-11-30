@@ -1,6 +1,18 @@
 use crate::*;
 
 pub fn lower(module: &Module) -> TypedModule {
+    let mut typed = lower_impl(module);
+    for detail in crate::trait_defaults::validate_default_bodies(module) {
+        typed.type_errors += 1;
+        typed.type_error_details.push(detail.clone());
+        typed.trait_violations.push(detail);
+    }
+    typed
+}
+
+pub(crate) fn lower_impl(module: &Module) -> TypedModule {
+    let expanded = expand_trait_defaults(module);
+    let module = &expanded;
     let mut fn_sigs = HashMap::<String, (Vec<Type>, Type)>::new();
     let mut fn_async = HashMap::<String, bool>::new();
     let mut fn_generics = HashMap::<String, Vec<ast::GenericParam>>::new();
@@ -288,7 +300,18 @@ pub fn lower(module: &Module) -> TypedModule {
                         generics: method.generics.clone(),
                         params,
                         return_type,
-                        body: method.body.clone(),
+                        body: {
+                            let mut body = method.body.clone();
+                            let mut bindings =
+                                BTreeMap::from([("Self".to_string(), for_type.clone())]);
+                            bindings.extend(
+                                impl_associated_types
+                                    .iter()
+                                    .map(|(name, ty)| (format!("Self::{name}"), ty.clone())),
+                            );
+                            substitute_typevars_in_stmts(&mut body, &bindings);
+                            body
+                        },
                         is_unsafe: method.is_unsafe,
                         is_async: method.is_async,
                         is_extern: method.is_extern,
@@ -568,6 +591,7 @@ pub(crate) fn validate_trait_impls(
     trait_defs: &HashMap<String, ast::Trait>,
 ) -> Vec<String> {
     let mut violations = Vec::new();
+    let type_aliases = index_module_declarations(module).type_aliases;
     let mut trait_impl_targets = HashMap::<String, Vec<Type>>::new();
     for item in &module.items {
         let ast::Item::Impl(item) = item else {
@@ -680,6 +704,24 @@ pub(crate) fn validate_trait_impls(
                 ));
                 continue;
             };
+            let method_bindings = method
+                .generics
+                .iter()
+                .zip(&found.generics)
+                .map(|(expected, actual)| {
+                    (expected.name.clone(), Type::TypeVar(actual.name.clone()))
+                })
+                .collect::<BTreeMap<_, _>>();
+            for (expected, actual) in method.generics.iter().zip(&found.generics) {
+                if expected.bounds.iter().collect::<BTreeSet<_>>()
+                    != actual.bounds.iter().collect::<BTreeSet<_>>()
+                {
+                    violations.push(format!(
+                        "impl method `{}` generic bounds mismatch for trait `{}`",
+                        method.name, trait_name
+                    ));
+                }
+            }
             if found.params.len() != method.params.len() {
                 violations.push(format!(
                     "impl method `{}` parameter count mismatch for trait `{}`",
@@ -689,42 +731,50 @@ pub(crate) fn validate_trait_impls(
             for (index, (found_param, trait_param)) in
                 found.params.iter().zip(method.params.iter()).enumerate()
             {
-                let expected_ty =
-                    resolve_impl_context_type(&trait_param.ty, self_type, &impl_associated_types);
+                let expected_ty = substitute_typevars(
+                    &resolve_impl_context_type(&trait_param.ty, self_type, &impl_associated_types),
+                    &method_bindings,
+                );
                 let actual_ty =
                     resolve_impl_context_type(&found_param.ty, self_type, &impl_associated_types);
-                if !type_compatible(&actual_ty, &expected_ty) {
+                if resolve_alias_type(&actual_ty, &type_aliases, 0)
+                    != resolve_alias_type(&expected_ty, &type_aliases, 0)
+                {
                     violations.push(format!(
                         "impl method `{}` parameter {} type mismatch for trait `{}`: expected `{}`, got `{}`",
                         method.name, index, trait_name, expected_ty, actual_ty
                     ));
                 }
             }
-            let expected_return =
-                resolve_impl_context_type(&method.return_type, self_type, &impl_associated_types);
+            let expected_return = substitute_typevars(
+                &resolve_impl_context_type(&method.return_type, self_type, &impl_associated_types),
+                &method_bindings,
+            );
             let actual_return =
                 resolve_impl_context_type(&found.return_type, self_type, &impl_associated_types);
-            if !type_compatible(&actual_return, &expected_return) {
+            if resolve_alias_type(&actual_return, &type_aliases, 0)
+                != resolve_alias_type(&expected_return, &type_aliases, 0)
+            {
                 violations.push(format!(
                     "impl method `{}` return type mismatch for trait `{}`: expected `{}`, got `{}`",
                     method.name, trait_name, expected_return, actual_return
                 ));
             }
-            if !found.generics.is_empty() {
+            if found.generics.len() != method.generics.len() {
                 violations.push(format!(
-                    "impl method `{}` in trait `{}` must not declare generic parameters in v1",
+                    "impl method `{}` generic parameter count mismatch for trait `{}`",
                     method.name, trait_name
                 ));
             }
-            if found.is_async {
+            if found.is_async != method.is_async {
                 violations.push(format!(
-                    "impl method `{}` in trait `{}` must not be async in v1",
+                    "impl method `{}` async modifier mismatch for trait `{}`",
                     method.name, trait_name
                 ));
             }
-            if found.is_unsafe {
+            if found.is_unsafe != method.is_unsafe {
                 violations.push(format!(
-                    "impl method `{}` in trait `{}` must not be unsafe in v1",
+                    "impl method `{}` unsafe modifier mismatch for trait `{}`",
                     method.name, trait_name
                 ));
             }

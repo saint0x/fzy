@@ -437,7 +437,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -457,7 +457,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -565,7 +565,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -651,7 +651,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -718,7 +718,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -777,7 +777,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -791,7 +791,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -814,7 +814,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -893,7 +893,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -2427,7 +2427,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -2573,7 +2573,7 @@ mod tests {
             }
         "#;
         let module = parser::parse(source, "main").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -4506,7 +4506,7 @@ mod tests {
     fn raw_pointer_index_assign_typechecks() {
         let source = "const N: usize = 1\n#[ffi_panic(abort)]\npubext c fn poke(buf_out: *f32, buf_len: usize) -> i32 {\n    discard N\n    discard buf_len\n    buf_out[0] = 1.0f32\n    return 0\n}\n";
         let module = parser::parse(source, "ptrwrite").expect("parse");
-        let typed = lower(&module);
+        let typed = crate::lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
     }
 
@@ -4566,5 +4566,110 @@ fn test_watchdog_charges_empty_loop_iterations_and_continues_suite() {
         );
         assert_eq!(suite.runs[0].steps, 21);
         assert_eq!(suite.runs[1].status, TestStatus::Passed);
+    }
+}
+
+#[test]
+fn trait_method_overrides_preserve_modifiers_and_generic_bounds() {
+    for (contract, implementation, expected) in [
+        (
+            "async fn get() -> i32;",
+            "fn get() -> i32 { return 1 }",
+            "async modifier mismatch",
+        ),
+        (
+            "unsafe fn get() -> i32;",
+            "fn get() -> i32 { return 1 }",
+            "unsafe modifier mismatch",
+        ),
+        (
+            "fn get<T>() -> i32;",
+            "fn get() -> i32 { return 1 }",
+            "generic parameter count mismatch",
+        ),
+        (
+            "fn get<T: Bound>(x: T) -> i32;",
+            "fn get<U>(x: U) -> i32 { return 1 }",
+            "generic bounds mismatch",
+        ),
+    ] {
+        let source = format!("trait Bound {{}} trait Contract {{ {contract} }} struct Value {{ x: i32 }} impl Contract for Value {{ {implementation} }} fn main() -> i32 {{ return 0 }}");
+        let module = parser::parse(&source, "traits").unwrap();
+        let typed = crate::lower(&module);
+        assert!(
+            typed
+                .trait_violations
+                .iter()
+                .any(|detail| detail.contains(expected)),
+            "{expected}: {:?}",
+            typed.trait_violations
+        );
+    }
+    let module = parser::parse("trait Contract { fn get<T>(x: T) -> T; } struct Value { x: i32 } impl Contract for Value { fn get<U>(x: U) -> U { return x } } fn main() -> i32 { return Value.get<i32>(3) }", "traits").unwrap();
+    let typed = crate::lower(&module);
+    assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+    assert!(
+        typed.trait_violations.is_empty(),
+        "{:?}",
+        typed.trait_violations
+    );
+}
+
+#[test]
+fn trait_default_bodies_are_checked_without_concrete_implementations() {
+    let module = parser::parse(
+        "trait Contract { unsafe fn raw() -> i32; fn get() -> i32 { return Self.raw() } }",
+        "unsafe_default",
+    )
+    .unwrap();
+    let typed = crate::lower(&module);
+    assert!(
+        typed
+            .trait_violations
+            .iter()
+            .any(|detail| detail.contains("default body") && detail.contains("unsafe")),
+        "{:?}",
+        typed.trait_violations
+    );
+    let module = parser::parse("trait Marker {} impl Marker for i32 {} trait Contract { fn identity<T: Marker>(value: T) -> T { return value } } struct Value { x: i32 } impl Contract for Value {} fn main() -> i32 { return Value.identity<i32>(4) }", "bounded_default").unwrap();
+    let typed = crate::lower(&module);
+    assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+    assert!(
+        typed.trait_violations.is_empty(),
+        "{:?}",
+        typed.trait_violations
+    );
+    for body in [
+        "return missing_symbol",
+        "return self.hidden_field",
+        "return true",
+        "",
+    ] {
+        let source = format!("trait Contract {{ fn get(self: Self) -> i32 {{ {body} }} }} fn main() -> i32 {{ return 0 }}");
+        let module = parser::parse(&source, "defaults").unwrap();
+        let typed = crate::lower(&module);
+        assert!(
+            typed.type_errors > 0,
+            "{body}: {:?}",
+            typed.type_error_details
+        );
+        assert!(typed
+            .trait_violations
+            .iter()
+            .any(|detail| detail.contains("default body")));
+    }
+}
+
+#[test]
+fn trait_declarations_reject_duplicate_members_and_unknown_method_bounds() {
+    for (source, expected) in [
+        ("trait Bad { fn get(); fn get(); }", "duplicate member"),
+        ("trait Bad { type Value; type Value; }", "duplicate associated type"),
+        ("trait Bad { fn get<T: Missing>(); }", "not defined"),
+        ("trait Bad { fn get<T>(x: i32) -> i32; } struct Value { x: i32 } impl Bad for Value { fn get<U>(x: U) -> i32 { return 0 } }", "parameter 0 type mismatch"),
+    ] {
+        let module = parser::parse(source, "invalid_trait").unwrap();
+        let typed = crate::lower(&module);
+        assert!(typed.trait_violations.iter().any(|detail| detail.contains(expected)), "{expected}: {:?}", typed.trait_violations);
     }
 }

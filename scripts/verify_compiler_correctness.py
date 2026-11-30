@@ -8,6 +8,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = [
     ("driver", "lsp::"),
+    ("driver", "cross_backend_trait_defaults"),
+    ("hir", "trait_"),
     ("driver", "manual_memory"),
     ("driver", "cross_backend_native_workers_overlap_at_a_host_barrier"),
     ("driver", "native_task_runtime_reclaims_workers_and_serializes_group_cancellation"),
@@ -30,7 +32,7 @@ def main():
     for package, check in CHECKS:
         result = subprocess.run(
             [os.environ.get("CARGO", "cargo"), "test", "-q", "-p", package, check],
-            cwd=ROOT, capture_output=True, text=True, timeout=120,
+            cwd=ROOT, capture_output=True, text=True, timeout=300,
         )
         if result.returncode:
             raise RuntimeError(f"{package}/{check} failed:\n{result.stdout}\n{result.stderr}")

@@ -1183,3 +1183,63 @@ int main(void) {{
     assert_eq!(run_native_exit(&binary), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_trait_defaults_generics_async_and_unsafe_methods() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-trait-methods-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../tests/fixtures/trait_methods/main.fzy"),
+    )
+    .unwrap();
+    let release = compile_file_with_backend(&path, BuildProfile::Release, Some("llvm")).unwrap();
+    assert_eq!(release.status, "ok", "{release:?}");
+    assert_eq!(run_native_exit(release.output.as_deref().unwrap()), 52);
+    let original = std::fs::read_to_string(&path).unwrap();
+    for overrides in [false, true] {
+        let source = if overrides {
+            original.replace("impl Compute for Counter {", "impl Compute for Counter {\nfn identity<U>(value: U) -> U { return value }\nasync fn step(value: i32) -> i32 { return value + 1 }")
+        } else {
+            original.clone()
+        };
+        std::fs::write(&path, source).unwrap();
+        for backend in ["cranelift", "llvm"] {
+            let compiled =
+                compile_file_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+            assert_eq!(
+                run_native_exit(compiled.output.as_deref().unwrap()),
+                52,
+                "{backend}"
+            );
+        }
+    }
+    let (definitions, entry) = original.split_once("async fn main()").unwrap();
+    std::fs::write(root.join("compute.fzy"), definitions).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "mod compute;\nasync fn main(){}",
+            entry.replace("Counter", "compute.Counter")
+        ),
+    )
+    .unwrap();
+    for backend in ["cranelift", "llvm"] {
+        let compiled = compile_file_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        assert_eq!(
+            run_native_exit(compiled.output.as_deref().unwrap()),
+            52,
+            "{backend}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

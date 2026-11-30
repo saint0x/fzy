@@ -114,6 +114,7 @@ pub(super) fn semantic_files() -> Result<Vec<SemanticFile>> {
             continue;
         };
         let signature = FunctionSignature {
+            generics: Vec::new(),
             params: params
                 .into_iter()
                 .enumerate()
@@ -125,6 +126,8 @@ pub(super) fn semantic_files() -> Result<Vec<SemanticFile>> {
             return_type: Some(ret.to_string()),
         };
         let mut decl = SemanticDecl {
+            rename_family: None,
+            method_receiver: None,
             name: (*name).to_string(),
             kind: "function".to_string(),
             detail: format!("host fn {name}"),

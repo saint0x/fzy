@@ -1,0 +1,29 @@
+use core.thread;
+trait Compute {
+    type Output;
+    fn passthrough(value: Self::Output) -> Self::Output { let result: Self::Output = value; return result }
+    fn adjust(self: Self, value: i32) -> i32;
+    fn twice(self: Self, value: i32) -> i32 { return Self.adjust(self, value) * 2 }
+    fn identity<T>(value: T) -> T { return value }
+    fn overridden() -> i32 { return 1 }
+    async fn step(value: i32) -> i32 { return value + 1 }
+    unsafe fn raw(value: i32) -> i32;
+    unsafe fn default_raw(value: i32) -> i32 { return Self.raw(value) }
+}
+struct Counter { base: i32 }
+impl Compute for Counter {
+    type Output = i32;
+    fn adjust(self: Self, value: i32) -> i32 { return self.base + value }
+    fn overridden() -> i32 { return 11 }
+    unsafe fn raw(value: i32) -> i32 { return value }
+}
+async fn main() -> i32 {
+    let counter = Counter { base: 3 }
+    let doubled = Counter.twice(counter, 5)
+    let number = Counter.identity<i32>(7)
+    let copied = Counter.identity<Counter>(counter)
+    let stepped = await Counter.step(9)
+    let mut raw = 0
+    unsafe { raw = Counter.default_raw(5) }
+    return doubled + number + copied.base + stepped + Counter.overridden() + raw + Counter.passthrough(0)
+}

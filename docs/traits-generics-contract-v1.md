@@ -25,11 +25,15 @@ This document defines production-enforced trait and generic behavior for v1.
   - extra associated types/constants not declared by the trait
   - associated-const type mismatches
 
-### Trait Method Restrictions (v1)
+### Trait Methods
 
-- Trait default method bodies remain hard rejected.
-- Impl methods for traits must not be generic, async, or unsafe in v1.
-- Trait methods are lowered only after trait surface and impl conformance checks pass.
+- Methods may declare a required signature or a default body. Omitted implementations inherit defaults; explicit implementations override them.
+- Default bodies are checked against abstract `Self` even without a concrete implementation. They can call required methods through `Self.method(...)`; concrete fields are not part of the trait contract.
+- Generic, async, and unsafe trait methods are supported. Overrides must preserve generic arity and bounds, async status, and unsafe status. Generic parameter names may differ between a requirement and its implementation.
+- `Self` and associated types are resolved in method signatures and body annotations before ordinary HIR/native lowering.
+- Unsafe calls require an unsafe context; async calls return futures and must follow the ordinary await contract.
+- Qualified generic calls use `Type.method<T>(...)` and share normal specialization checks.
+- Trait methods use the same native lowering as ordinary functions on both backends.
 
 ### Trait Conformance Rules
 
@@ -38,7 +42,7 @@ This document defines production-enforced trait and generic behavior for v1.
 - Impl may not define extra methods that are absent from the trait.
 - Method parameter count and parameter types must match trait declarations.
 - Method return type must match trait declarations.
-- In v1, trait-impl methods must not be generic, async, or unsafe.
+- Override signatures match after generic parameter renaming and type-alias resolution.
 
 ### Trait Coherence Rules (v1)
 
@@ -81,13 +85,6 @@ This document defines production-enforced trait and generic behavior for v1.
 - Monomorphized symbols are deduplicated by canonical specialized symbol identity.
 - Recursive instantiation depth is bounded with explicit diagnostics.
 - Total specialization count is bounded with explicit diagnostics for code-size control.
-
-## Unsupported in v1 (Hard Rejected)
-
-- Trait default method bodies.
-- Generic impl methods for trait conformance.
-- Async impl methods for trait conformance.
-- Unsafe impl methods for trait conformance.
 
 ## Backend and Determinism Contract
 

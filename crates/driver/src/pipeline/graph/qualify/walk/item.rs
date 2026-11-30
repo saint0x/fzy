@@ -117,15 +117,20 @@ pub(crate) fn qualify_module_symbols(
                     qualify_type(&mut assoc.ty, namespace, &local_types, &module_aliases);
                 }
                 for method in &mut item.methods {
-                    for param in &mut method.params {
-                        qualify_type(&mut param.ty, namespace, &local_types, &module_aliases);
-                    }
-                    qualify_type(
-                        &mut method.return_type,
+                    let mut function = method.as_function();
+                    qualify_method(
+                        &mut function,
                         namespace,
+                        &local_functions,
                         &local_types,
                         &module_aliases,
                     );
+                    method.params = function.params;
+                    method.return_type = function.return_type;
+                    method.generics = function.generics;
+                    if method.body.is_some() {
+                        method.body = Some(function.body);
+                    }
                 }
             }
             ast::Item::Impl(item) => {
