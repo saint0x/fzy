@@ -1653,7 +1653,7 @@ pub(crate) fn collect_function_caps_and_calls(
                         "proc" | "process" | "syscall" | "std.proc" => {
                             self.caps.insert("proc".to_string());
                         }
-                        "alloc" | "std.alloc" => {
+                        "mem" | "alloc" | "std.alloc" => {
                             self.caps.insert("mem".to_string());
                         }
                         "thread" | "task" | "std.thread" => {

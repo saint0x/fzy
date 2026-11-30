@@ -463,110 +463,22 @@ pub(super) fn dx_check_command(path: &Path, strict: bool, format: Format) -> Res
     if !path.is_dir() {
         bail!("dx-check requires a project directory: {}", path.display());
     }
-    let resolved = resolve_source(path)?;
-    let main_path = path.join("src/main.fzy");
-    ensure_exists(&main_path)?;
-    let main_source = std::fs::read_to_string(&main_path)
-        .with_context(|| format!("failed reading {}", main_path.display()))?;
-    let main_name = main_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("main");
-    let main_ast = parser::parse(&main_source, main_name).map_err(|diagnostics| {
-        anyhow!(
-            "failed parsing {}: {} diagnostics",
-            main_path.display(),
-            diagnostics.len()
-        )
-    })?;
-    let mut issues = Vec::<DxIssue>::new();
-    let required = vec!["api", "model", "services", "runtime", "cli", "tests"];
-    for module in &required {
-        if !main_ast.modules.iter().any(|decl| decl == module) {
-            issues.push(DxIssue {
-                level: "error",
-                file: main_path.display().to_string(),
-                message: format!("missing `mod {module};` declaration in main.fzy"),
-            });
-        }
-    }
-    let observed = main_ast
-        .modules
-        .iter()
-        .filter_map(|decl| {
-            let root = decl.split("::").next()?.to_string();
-            if required.iter().any(|expected| expected == &root) {
-                Some(root)
-            } else {
-                None
-            }
+    let checked = check_file_with_root_guidance(path)?;
+    let mut issues = checked
+        .diagnostic_details
+        .into_iter()
+        .map(|diagnostic| DxIssue {
+            level: match diagnostic.severity {
+                diagnostics::Severity::Error => "error",
+                diagnostics::Severity::Warning => "warning",
+                diagnostics::Severity::Note => "note",
+            },
+            file: diagnostic
+                .path
+                .unwrap_or_else(|| path.display().to_string()),
+            message: diagnostic.message,
         })
         .collect::<Vec<_>>();
-    if observed != required {
-        issues.push(DxIssue {
-            level: "error",
-            file: main_path.display().to_string(),
-            message: format!(
-                "module declaration order must be `mod api; mod model; mod services; mod runtime; mod cli; mod tests;` (observed: {})",
-                observed.join(", ")
-            ),
-        });
-    }
-    if main_source
-        .lines()
-        .any(|line| line.trim_start().starts_with("test \""))
-    {
-        issues.push(DxIssue {
-            level: "error",
-            file: main_path.display().to_string(),
-            message: "test declarations are forbidden in main.fzy; move tests under src/tests/*"
-                .to_string(),
-        });
-    }
-    let main_is_last = matches!(
-        main_ast.items.last(),
-        Some(ast::Item::Function(function)) if function.name == "main"
-    );
-    if !main_is_last {
-        issues.push(DxIssue {
-            level: "error",
-            file: main_path.display().to_string(),
-            message: "fn main must be the last top-level item in main.fzy".to_string(),
-        });
-    }
-    let required_mod_files = vec![
-        path.join("src/api/mod.fzy"),
-        path.join("src/model/mod.fzy"),
-        path.join("src/services/mod.fzy"),
-        path.join("src/runtime/mod.fzy"),
-        path.join("src/cli/mod.fzy"),
-        path.join("src/tests/mod.fzy"),
-    ];
-    for mod_file in required_mod_files {
-        if !mod_file.exists() {
-            issues.push(DxIssue {
-                level: "error",
-                file: mod_file.display().to_string(),
-                message: "missing module entry file (mod.fzy)".to_string(),
-            });
-        }
-    }
-    let pre_orchestration_errors = issues.iter().filter(|issue| issue.level == "error").count();
-    if pre_orchestration_errors == 0 {
-        let combined = parsed_module_source(&resolved.project_root, &resolved.source_path)?;
-        for module in ["api", "model", "services", "runtime", "cli"] {
-            let needle = format!("{module}.");
-            if !combined.contains(&needle) {
-                issues.push(DxIssue {
-                    level: "warning",
-                    file: main_path.display().to_string(),
-                    message: format!(
-                        "module `{module}` appears declared but not orchestrated from main flow"
-                    ),
-                });
-            }
-        }
-    }
     if strict && issues.iter().any(|issue| issue.level == "warning") {
         for issue in &mut issues {
             if issue.level == "warning" {
@@ -603,25 +515,4 @@ pub(super) fn dx_check_command(path: &Path, strict: bool, format: Format) -> Res
         })
         .to_string()),
     }
-}
-
-pub(super) fn parsed_module_source(project_root: &Path, source_path: &Path) -> Result<String> {
-    let parsed = parse_program(source_path)?;
-    let mut combined = String::new();
-    for path in parsed.module_paths {
-        let source = std::fs::read_to_string(&path)
-            .with_context(|| format!("failed reading module source: {}", path.display()))?;
-        combined.push_str("// ");
-        combined.push_str(
-            path.strip_prefix(project_root)
-                .unwrap_or(&path)
-                .display()
-                .to_string()
-                .as_str(),
-        );
-        combined.push('\n');
-        combined.push_str(&source);
-        combined.push('\n');
-    }
-    Ok(combined)
 }

@@ -2238,7 +2238,7 @@ pub(crate) fn build_function_memory_summaries(
             fn visit_expr(&mut self, expr: &Expr) {
                 match expr {
                     Expr::Call { callee, args } => {
-                        if is_alloc_callee(callee) {
+                        if is_allocation_intrinsic(callee) {
                             *self.alloc_sites += 1;
                         }
                         if is_free_callee(callee) {
@@ -2922,8 +2922,9 @@ pub(crate) fn pattern_is_partial_move(
     }
 }
 
-pub(crate) fn is_alloc_callee(callee: &str) -> bool {
-    callee == "alloc" || callee.ends_with(".alloc") || callee.starts_with("gpu.alloc_")
+pub fn is_allocation_intrinsic(callee: &str) -> bool {
+    matches!(callee, "alloc" | "mem.alloc_zeroed" | "mem.alloc_aligned")
+        || callee.starts_with("gpu.alloc_")
 }
 
 pub(crate) fn is_free_callee(callee: &str) -> bool {
@@ -2935,5 +2936,5 @@ pub(crate) fn is_close_callee(callee: &str) -> bool {
 }
 
 pub(crate) fn is_alloc_expr(expr: &Expr) -> bool {
-    matches!(expr, Expr::Call { callee, .. } if is_alloc_callee(callee))
+    matches!(expr, Expr::Call { callee, .. } if is_allocation_intrinsic(callee))
 }

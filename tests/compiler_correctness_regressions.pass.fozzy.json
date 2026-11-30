@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "compiler-correctness-regressions",
+  "steps": [
+    {
+      "type": "proc_when",
+      "cmd": "python3",
+      "args": [
+        "scripts/verify_compiler_correctness.py"
+      ],
+      "exit_code": 0,
+      "stdout": "compiler-correctness-ok\n",
+      "stderr": "",
+      "times": 1
+    },
+    {
+      "type": "proc_spawn",
+      "cmd": "python3",
+      "args": [
+        "scripts/verify_compiler_correctness.py"
+      ],
+      "expect_exit": 0,
+      "expect_stdout": "compiler-correctness-ok\n"
+    }
+  ]
+}

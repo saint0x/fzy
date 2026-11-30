@@ -99,11 +99,7 @@ impl ControlFlowBuilder {
                     self.append_stmt(arm_block, stmt)?;
                 }
                 if arm.returns {
-                    self.append_deferred_cleanup_from(arm_block, 0)?;
-                    self.terminate(
-                        arm_block,
-                        ControlFlowTerminator::Return(Some(arm.value.clone())),
-                    )?;
+                    self.lower_return_value(arm_block, Some(&arm.value))?;
                 } else {
                     let end_block = end_block.expect("non-returning match must have end block");
                     self.append_stmt(arm_block, ast::Stmt::Expr(arm.value.clone()))?;
@@ -171,11 +167,7 @@ impl ControlFlowBuilder {
                     arm_block
                 };
                 if arm.returns {
-                    self.append_deferred_cleanup_from(value_block, 0)?;
-                    self.terminate(
-                        value_block,
-                        ControlFlowTerminator::Return(Some(arm.value.clone())),
-                    )?;
+                    self.lower_return_value(value_block, Some(&arm.value))?;
                 } else {
                     let end_block = end_block.expect("non-returning match must have end block");
                     self.append_stmt(value_block, ast::Stmt::Expr(arm.value.clone()))?;

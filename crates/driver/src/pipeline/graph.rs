@@ -92,7 +92,7 @@ pub(super) use self::canon::*;
 pub(super) use self::diag::*;
 pub(super) use self::load::*;
 pub(super) use self::qualify::*;
-pub(crate) use self::stdlib::embedded_core_stdlib_module_source;
+pub(crate) use self::stdlib::{embedded_core_stdlib_module_source, embedded_core_stdlib_modules};
 pub(super) use self::stdlib::{
     format_module_cycle, merge_imported_core_stdlib_modules, merge_module_owned,
 };

@@ -167,7 +167,7 @@ Use cases:
 - `build`: compile only
 - native project builds emit a runnable executable at `.fz/build/<target-name>`
 - `build --lib`: emit `.a` + shared library (`.so`/`.dylib`) plus C header + ABI manifest
-  - current backend contract is Cranelift-only for library builds; `fz build --lib --backend llvm` fails fast with guidance to switch to Cranelift
+  - both Cranelift and LLVM support library builds; choose with `--backend cranelift|llvm`
 - `run`: execute a project or scenario once
   - text mode streams child stdout/stderr live
   - `--max-seconds` enforces bounded runtime (returns timeout exit code on limit)

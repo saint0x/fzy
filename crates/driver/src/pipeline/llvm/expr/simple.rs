@@ -144,6 +144,38 @@ pub(crate) fn llvm_emit_simple_expr(
             if let Some(field_expr) = resolve_field_expr(base, field) {
                 return llvm_emit_expr(&field_expr, ctx, string_literal_ids, task_ref_ids);
             }
+            if !matches!(base.as_ref(), ast::Expr::Ident(_)) {
+                if let Some(ast::Type::Named { name, .. }) = native_expr_type(
+                    base,
+                    &|name| ctx.local_types.get(name).cloned(),
+                    &|name| {
+                        ctx.function_sigs
+                            .get(name)
+                            .and_then(|sig| sig.ast_return_type.clone())
+                    },
+                    &ctx.struct_defs,
+                ) {
+                    if let Some(definition) = ctx.struct_defs.get(&name) {
+                        if let Some((index, item)) = definition
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, item)| item.name == *field)
+                        {
+                            let offset = definition
+                                .fields
+                                .iter()
+                                .take(index)
+                                .map(|item| llvm_aggregate_width_for_ast_type(&item.ty))
+                                .sum();
+                            let ty = llvm_ir_type_for_ast_type(&item.ty);
+                            let handle =
+                                llvm_emit_expr(base, ctx, string_literal_ids, task_ref_ids)?;
+                            return llvm_emit_aggregate_get(ctx, &handle, offset, &ty);
+                        }
+                    }
+                }
+            }
             if let ast::Expr::Ident(name) = base.as_ref() {
                 if let Some(slot) = ctx.slots.get(&format!("{name}.{field}")).cloned() {
                     let ty = ctx

@@ -6,7 +6,7 @@
 - Make module topology obvious from filesystem layout.
 - Preserve explicit systems-language ergonomics with minimal magic.
 
-## Required Layout
+## Suggested Layout
 
 - `src/main.fzy`
 - `src/api/mod.fzy`
@@ -16,22 +16,22 @@
 - `src/cli/mod.fzy`
 - `src/tests/mod.fzy`
 
-## Main File Rules
+## Suggested Main File Organization
 
-- `main.fzy` declares module roots in this order:
+- One useful module declaration order is:
   - `mod api;`
   - `mod model;`
   - `mod services;`
   - `mod runtime;`
   - `mod cli;`
   - `mod tests;`
-- `fn main` must be the last top-level item.
-- Test declarations are forbidden in `main.fzy`.
+- Placing `fn main` last can make the entry point easy to find.
+- Tests may be declared inline or grouped under a dedicated test module.
 
 ## Testing Placement
 
-- All project tests belong under `src/tests/*`.
-- `src/tests/mod.fzy` serves as the test module entry.
+- Larger projects can group tests under `src/tests/*`.
+- In that layout, `src/tests/mod.fzy` serves as the test module entry.
 - Direct `fz check src/tests/mod.fzy` or `fz check src/tests/<leaf>.fzy` still validates through the owning package root, so test modules keep normal dependency/module resolution.
 
 ## Module Story
@@ -46,7 +46,8 @@
 ## Enforcement
 
 - Run `fz dx-check [project] --strict` (defaults to current working directory when omitted).
-- `dx-check` fails when conventions are violated.
+- `dx-check` validates the manifest-selected source graph and language diagnostics; strict mode also rejects compiler warnings.
+- These conventions are optional guidance. Module names, declaration order, test placement, and entry file paths are not prescribed by `dx-check`. Choose names and boundaries that fit the project.
 
 ## Language Contract References
 

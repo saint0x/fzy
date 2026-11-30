@@ -34,6 +34,7 @@ pub(super) struct LlvmArrayBinding {
 
 #[derive(Clone)]
 pub(super) struct LlvmFunctionSig {
+    pub(super) ast_return_type: Option<ast::Type>,
     pub(super) params: Vec<String>,
     pub(super) ret: Option<String>,
     pub(super) param_names: Vec<String>,

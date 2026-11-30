@@ -20,6 +20,32 @@ pub(super) fn clif_emit_field_expr(
     if let Some(field_expr) = resolve_field_expr(base, field) {
         return clif_emit_expr(builder, ctx, &field_expr, locals, next_var);
     }
+    if !matches!(base, ast::Expr::Ident(_)) {
+        if let Some(ast::Type::Named { name, .. }) = native_expr_type(
+            base,
+            &|name| clif_local_type(ctx, name).cloned(),
+            &|name| {
+                ctx.function_signatures
+                    .get(name)
+                    .and_then(|sig| sig.ast_return_type.clone())
+            },
+            ctx.struct_defs,
+        ) {
+            if let Some(definition) = ctx.struct_defs.get(&name) {
+                if let Some((index, item)) = definition
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| item.name == field)
+                {
+                    let ty = ast_signature_type_to_clif_type(&item.ty)
+                        .ok_or_else(|| anyhow!("unsupported native field type `{}`", item.ty))?;
+                    let handle = clif_emit_expr(builder, ctx, base, locals, next_var)?;
+                    return clif_emit_aggregate_get(builder, ctx, handle, index, ty);
+                }
+            }
+        }
+    }
     if let Some(task_ref_name) = expr_task_ref_name(expr) {
         if let Some(task_ref) = ctx.task_ref_ids.get(&task_ref_name).copied() {
             return Ok(ClifValue {

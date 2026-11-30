@@ -626,3 +626,41 @@ pub(crate) fn collect_used_data_plane_imports_from_expr(
         _ => {}
     }
 }
+
+// Resolve projections from semantic types, never from the scalar aggregate handle.
+// Both native emitters use this for temporary and nested aggregate expressions.
+pub(crate) fn native_expr_type(
+    expr: &ast::Expr,
+    local_type: &impl Fn(&str) -> Option<ast::Type>,
+    return_type: &impl Fn(&str) -> Option<ast::Type>,
+    structs: &HashMap<String, ast::Struct>,
+) -> Option<ast::Type> {
+    match expr {
+        ast::Expr::Ident(name) => local_type(name),
+        ast::Expr::Call { callee, .. } => return_type(callee),
+        ast::Expr::Group(inner) | ast::Expr::Await(inner) => {
+            native_expr_type(inner, local_type, return_type, structs)
+        }
+        ast::Expr::StructInit { name, .. } => Some(ast::Type::Named {
+            name: name.clone(),
+            args: vec![],
+        }),
+        ast::Expr::FieldAccess { base, field } => {
+            let ast::Type::Named { name, .. } =
+                native_expr_type(base, local_type, return_type, structs)?
+            else {
+                return None;
+            };
+            structs
+                .get(&name)?
+                .fields
+                .iter()
+                .find(|item| item.name == *field)
+                .map(|item| item.ty.clone())
+        }
+        ast::Expr::If { then_expr, .. } => {
+            native_expr_type(then_expr, local_type, return_type, structs)
+        }
+        _ => None,
+    }
+}

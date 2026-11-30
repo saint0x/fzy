@@ -1,3 +1,6 @@
+mod core_modules;
+pub use core_modules::{core_module_binding, CoreModuleBinding, CORE_MODULE_BINDINGS};
+
 #[derive(Debug, Clone, Default)]
 pub struct Module {
     pub name: String,
@@ -188,6 +191,17 @@ pub struct TestBlock {
     pub name: String,
     pub deterministic: bool,
     pub body: Vec<Stmt>,
+}
+
+/// The language memory contract is independent of the host C allocator ABI.
+pub const PORTABLE_SIMD_ALIGNMENT: u16 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimdMemoryLayout {
+    pub bytes: u16,
+    pub alignment: u16,
+    pub lane_bytes: u16,
+    pub lanes: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -643,6 +657,26 @@ impl Type {
                 lane_bits: 32,
                 lanes: 4,
             })),
+            _ => None,
+        }
+    }
+
+    pub fn simd_memory_layout(&self) -> Option<SimdMemoryLayout> {
+        match self {
+            Type::SimdVector(vector) if vector.lanes == 4 => Some(SimdMemoryLayout {
+                bytes: 16,
+                alignment: PORTABLE_SIMD_ALIGNMENT,
+                lane_bytes: 4,
+                lanes: 4,
+            }),
+            Type::SimdMask(mask) if mask.lanes == 4 && mask.lane_bits == 32 => {
+                Some(SimdMemoryLayout {
+                    bytes: 4,
+                    alignment: 4,
+                    lane_bytes: 1,
+                    lanes: 4,
+                })
+            }
             _ => None,
         }
     }

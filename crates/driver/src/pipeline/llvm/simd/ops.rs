@@ -7,10 +7,9 @@ pub(crate) fn llvm_emit_simd_ptr_alignment_check(
     ptr_int_ty: &str,
     ctx: &mut LlvmFuncCtx,
 ) {
-    if !op.contains("_aligned_") {
+    let Some(align) = portable_simd_pointer_alignment(kind, op) else {
         return;
-    }
-    let align = if kind == "mask32x4" { 4 } else { 16 };
+    };
     let masked = ctx.value();
     let aligned = ctx.value();
     let ok_label = ctx.label("simd_ptr_align_ok");
@@ -50,15 +49,9 @@ pub(crate) fn llvm_emit_simd_ptr_memory(
         ptr
     };
     let is_aligned = op.contains("_aligned_");
-    let align = if is_aligned {
-        if kind == "mask32x4" {
-            4
-        } else {
-            16
-        }
-    } else {
-        1
-    };
+    let layout = portable_simd_memory_layout(kind)
+        .ok_or_else(|| anyhow!("unsupported portable SIMD memory type `{kind}`"))?;
+    let align = if is_aligned { layout.alignment } else { 1 };
     let vec_ty = llvm_simd_vector_type(kind).to_string();
     if op.starts_with("_load_") {
         if kind == "mask32x4" {

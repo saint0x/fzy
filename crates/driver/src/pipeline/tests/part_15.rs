@@ -758,3 +758,286 @@ fn verify_thread_boundary_shared_param_reports_send_sync_wrapper_guidance() {
 
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn cross_backend_return_match_evaluates_values_before_deferred_cleanup() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-return-match-cleanup-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    std::fs::write(
+        &path,
+        r#"
+static mut TRACE: i32 = 0;
+fn mark(v: i32) -> i32 { TRACE = TRACE * 10 + v; return 0 }
+fn read() -> i32 { return TRACE }
+fn choose(x: i32) -> i32 {
+    defer mark(1)
+    defer mark(2)
+    return (match x {
+        1 => if x > 0 { match x { 1 => read() + 41, _ => 99, } } else { 98 },
+        _ if x > 2 => read() + 17,
+        _ => read() + 9,
+    })
+}
+fn statement(x: i32) -> i32 {
+    defer mark(3)
+    match x {
+        1 => return read() + 5,
+        _ if x > 2 => return read() + 6,
+        _ => return read() + 7,
+    }
+}
+fn main() -> i32 {
+    let a = choose(1)
+    if a != 41 || TRACE != 21 { return 1 }
+    TRACE = 0
+    let b = choose(3)
+    if b != 17 || TRACE != 21 { return 2 }
+    TRACE = 0
+    let c = choose(0)
+    if c != 9 || TRACE != 21 { return 3 }
+    TRACE = 0
+    let d = statement(1)
+    if d != 5 || TRACE != 3 { return 4 }
+    TRACE = 0
+    let e = statement(3)
+    if e != 6 || TRACE != 3 { return 5 }
+    TRACE = 0
+    let f = statement(0)
+    if f != 7 || TRACE != 3 { return 6 }
+    return 42
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["cranelift", "llvm"] {
+        let compiled = compile_file_with_backend(&path, BuildProfile::Dev, Some(backend))
+            .expect("return-match fixture should compile");
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        let output = run_native_output(compiled.output.as_deref().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cross_backend_fzbounds_reuses_ring_storage_and_checks_capacity() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-bounds-storage-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("fozzy.toml"),
+        "[package]\nname=\"bounds_storage\"\nversion=\"0.1.0\"\n[[target.bin]]\nname=\"bounds_storage\"\npath=\"src/main.fzy\"\n[deps]\nfzbounds={}\n").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/fzbounds_storage/main.fzy");
+    std::fs::copy(fixture, root.join("src/main.fzy")).unwrap();
+    for backend in ["cranelift", "llvm"] {
+        let compiled = compile_file_with_backend(&root, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        let output = run_native_output(compiled.output.as_deref().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cross_backend_projects_fields_of_returned_and_nested_structs() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-call-projection-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    std::fs::write(
+        &path,
+        r#"
+struct Pair { left: i32, right: i32 }
+struct Outer { pair: Pair }
+static mut CALLS: i32 = 0;
+fn make() -> Pair { CALLS += 1; return Pair { left: 7, right: 35 } }
+fn outer() -> Outer { return Outer { pair: make() } }
+fn main() -> i32 {
+    if make().right != 35 || CALLS != 1 { return 1 }
+    if (make()).left != 7 || CALLS != 2 { return 2 }
+    let count = CALLS
+    if outer().pair.right != 35 { return 3 }
+    if CALLS != count + 1 { return 4 }
+    let after = CALLS
+    if true || make().right == 0 { }
+    if false && make().right == 0 { return 5 }
+    if CALLS != after { return 6 }
+    let mut pair = Pair { left: 0, right: 0 }
+    pair = Pair { left: make().left, right: 35 }
+    if pair.left != 7 || CALLS != after + 1 { return 7 }
+    return 42
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["cranelift", "llvm"] {
+        let compiled = compile_file_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        let output = run_native_output(compiled.output.as_deref().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cross_backend_manual_memory_apis_track_owners_and_enforce_freeze() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-manual-memory-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("lib.fzy");
+    std::fs::write(
+        &path,
+        r#"
+use core.mem;
+fn work() -> i32 {
+    let p = alloc(17)
+    defer free(p)
+    let z = mem.alloc_zeroed(19)
+    defer free(z)
+    let a = mem.alloc_aligned(23, 64)
+    defer free(a)
+    if mem.is_null(p) == 1 || mem.is_null(z) == 1 || mem.is_null(a) == 1 { return 7 }
+    let rejected = mem.alloc_aligned(16, 3)
+    defer free(rejected)
+    if mem.is_null(rejected) != 1 { return 8 }
+    if mem.live_bytes() != 59 { return 1 }
+    if mem.live_allocations() != 3 { return 2 }
+    if mem.peak_bytes() < 59 { return 3 }
+    return 0
+}
+#[ffi_panic(abort)]
+pubext c fn probe() -> i32 {
+    let code = work()
+    if code != 0 { return code }
+    if mem.live_bytes() != 0 || mem.live_allocations() != 0 { return 4 }
+    mem.freeze()
+    if mem.is_frozen() != 1 { return 5 }
+    mem.unfreeze()
+    if mem.is_frozen() != 0 { return 6 }
+    return 42
+}
+"#,
+    )
+    .unwrap();
+    let host = r#"
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <pthread.h>
+int32_t probe(void);
+uintptr_t fz_native_alloc(uintptr_t);
+uintptr_t fz_native_mem_alloc_zeroed(uintptr_t);
+uintptr_t fz_native_mem_alloc_aligned(uintptr_t, uintptr_t);
+void fz_native_free(uintptr_t);
+void fz_native_mem_freeze(void);
+void fz_native_mem_unfreeze(void);
+uintptr_t fz_native_mem_live_bytes(void);
+uintptr_t fz_native_mem_live_allocations(void);
+static void* worker(void* unused) {
+    (void)unused;
+    for (int i = 0; i < 1000; i++) {
+        uintptr_t p = fz_native_mem_alloc_zeroed(97);
+        if (!p) return (void*)1;
+        memset((void*)p, i & 255, 97);
+        fz_native_free(p);
+    }
+    return NULL;
+}
+int main(void) {
+    if (probe() != 42) return 10;
+    uintptr_t z = fz_native_mem_alloc_zeroed(257);
+    if (!z || z % 16) return 11;
+    for (int i = 0; i < 257; i++) if (((unsigned char*)z)[i]) return 12;
+    uintptr_t a = fz_native_mem_alloc_aligned(1024, 256);
+    if (!a || a % 256) return 13;
+    memset((void*)a, 0x5a, 1024);
+    if (fz_native_mem_live_bytes() != 1281 || fz_native_mem_live_allocations() != 2) return 14;
+    for (uintptr_t alignment = 0; alignment < sizeof(void*); alignment++)
+        if (fz_native_mem_alloc_aligned(8, alignment)) return 15;
+    if (fz_native_mem_alloc_aligned(8, 24)) return 16;
+    if (fz_native_alloc(UINTPTR_MAX) || fz_native_mem_alloc_aligned(UINTPTR_MAX, 64)) return 17;
+    fz_native_mem_freeze();
+    if (fz_native_alloc(1) || fz_native_mem_alloc_zeroed(1) || fz_native_mem_alloc_aligned(1, 64)) return 18;
+    fz_native_free(z);
+    if (fz_native_mem_live_bytes() != 1024) return 19;
+    fz_native_mem_unfreeze();
+    fz_native_free(a);
+    uintptr_t empty = fz_native_alloc(0);
+    if (!empty || fz_native_mem_live_bytes() != 0 || fz_native_mem_live_allocations() != 1) return 20;
+    fz_native_free(empty);
+    pthread_t threads[8];
+    for (int i = 0; i < 8; i++) if (pthread_create(&threads[i], NULL, worker, NULL)) return 21;
+    for (int i = 0; i < 8; i++) {
+        void* result = NULL;
+        if (pthread_join(threads[i], &result) || result) return 22;
+    }
+    if (fz_native_mem_live_bytes() || fz_native_mem_live_allocations()) return 23;
+    return 0;
+}
+"#;
+    for backend in ["cranelift", "llvm"] {
+        let compiled =
+            compile_library_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        compile_and_run_c_host(host, compiled.static_lib.as_deref().unwrap(), &root);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manual_memory_apis_preserve_leak_and_freeze_diagnostics() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-manual-memory-reject-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    for allocation in ["mem.alloc_zeroed(16)", "mem.alloc_aligned(16, 64)"] {
+        std::fs::write(
+            &path,
+            format!("use core.mem;\nfn main() -> i32 {{ let p = {allocation}; return 0 }}"),
+        )
+        .unwrap();
+        let checked = verify_file(&path).unwrap();
+        assert!(
+            checked
+                .diagnostic_details
+                .iter()
+                .any(|item| item.message.contains("leaks allocation")),
+            "{checked:?}"
+        );
+        std::fs::write(&path, format!("use core.mem;\nfn main() -> i32 {{ mem.freeze(); let p = {allocation}; free(p); return 0 }}")).unwrap();
+        let compiled =
+            compile_file_with_backend(&path, BuildProfile::Verify, Some("cranelift")).unwrap();
+        assert_eq!(
+            compiled.status, "error",
+            "frozen allocation must be rejected: {compiled:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

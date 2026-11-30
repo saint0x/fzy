@@ -3,12 +3,28 @@
 // ownership tracking, freeze/unfreeze runtime state, and native allocation
 // lifecycle enforcement owned by the compiler/runtime.
 use core.mem;
-fn freeze() -> i32 {
-    mem.freeze() return 0
+fn freeze() -> void {
+    mem.freeze()
 }
-fn unfreeze() -> i32 {
-    mem.unfreeze() return 0
+fn unfreeze() -> void {
+    mem.unfreeze()
 }
 fn phase_fence() -> i32 {
     discard freeze() discard unfreeze() return 0
 }
+
+// Explicit allocation owners: release each returned pointer with free or defer free.
+// A zero pointer reports invalid alignment, size overflow, freeze, or allocation failure.
+fn alloc_zeroed(size: usize) -> *mut u8 {
+    return mem.alloc_zeroed(size)
+}
+fn alloc_aligned(size: usize, alignment: usize) -> *mut u8 {
+    return mem.alloc_aligned(size, alignment)
+}
+// These counters cover live explicit-allocation payloads, not total process memory.
+fn live_bytes() -> usize { return mem.live_bytes() }
+fn peak_bytes() -> usize { return mem.peak_bytes() }
+fn live_allocations() -> usize { return mem.live_allocations() }
+fn is_frozen() -> i32 { return mem.is_frozen() }
+
+fn is_null(ptr: *mut u8) -> i32 { return mem.is_null(ptr) }

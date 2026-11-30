@@ -2,6 +2,41 @@ use super::*;
 
 pub(crate) const IMPORTS: &[NativeRuntimeImport] = &[
     NativeRuntimeImport {
+        callee: "mem.is_null",
+        symbol: "fz_native_mem_is_null",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.alloc_zeroed",
+        symbol: "fz_native_mem_alloc_zeroed",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.alloc_aligned",
+        symbol: "fz_native_mem_alloc_aligned",
+        arity: 2,
+    },
+    NativeRuntimeImport {
+        callee: "mem.live_bytes",
+        symbol: "fz_native_mem_live_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.peak_bytes",
+        symbol: "fz_native_mem_peak_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.live_allocations",
+        symbol: "fz_native_mem_live_allocations",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.is_frozen",
+        symbol: "fz_native_mem_is_frozen",
+        arity: 0,
+    },
+    NativeRuntimeImport {
         callee: "alloc",
         symbol: "fz_native_alloc",
         arity: 1,

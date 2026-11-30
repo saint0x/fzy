@@ -1,0 +1,38 @@
+use fzbounds;
+fn main() -> i32 {
+    let mut queue = fzbounds.containers.queue_make(3)
+    let mut channel = fzbounds.containers.channel_make(3)
+    let mut idx = 0
+    while idx < 1000 {
+        queue = fzbounds.containers.queue_push_text(queue, "a")
+        channel = fzbounds.containers.channel_send_text(channel, "b")
+        queue = fzbounds.containers.queue_pop(queue)
+        channel = fzbounds.containers.channel_recv(channel)
+        idx = idx + 1
+    }
+    if list.len(queue.items) > 3 || list.len(channel.items) > 3 { return 1 }
+    queue = fzbounds.containers.queue_push_text(queue, "first")
+    queue = fzbounds.containers.queue_push_text(queue, "second")
+    queue = fzbounds.containers.queue_push_text(queue, "third")
+    if fzbounds.containers.queue_peek_text(queue) != "first" { return 2 }
+    queue = fzbounds.containers.queue_pop(queue)
+    queue = fzbounds.containers.queue_push_text(queue, "fourth")
+    if fzbounds.containers.queue_peek_text(queue) != "second" { return 3 }
+    let encoded = fzbounds.containers.json_queue(queue)
+    if str.contains(encoded, "[\"second\",\"third\",\"fourth\"]") != 1 { return 4 }
+    let full = fzbounds.containers.queue_push_text(queue, "overflow")
+    if full.len != 3 || full.overflows != 1 || list.len(full.items) != 3 { return 5 }
+    let mut table = fzbounds.containers.map_make(1)
+    table = fzbounds.containers.map_set_text(table, "key", "old")
+    table = fzbounds.containers.map_set_text(table, "key", "new")
+    if table.len != 1 || table.overflows != 0 || list.len(table.entries) != 2 { return 6 }
+    if fzbounds.containers.map_get_text(table, "key") != "new" { return 7 }
+    let arena = fzbounds.arena.make(2147483647)
+    let used = fzbounds.arena.alloc(arena, 2147483640)
+    let overflow = fzbounds.arena.alloc(used, 100)
+    if overflow.used_bytes != 2147483640 || overflow.overflows != 1 { return 8 }
+    let empty = fzbounds.containers.queue_make(0)
+    let rejected = fzbounds.containers.queue_push_text(empty, "x")
+    if rejected.len != 0 || list.len(rejected.items) != 0 || rejected.overflows != 1 { return 9 }
+    return 42
+}

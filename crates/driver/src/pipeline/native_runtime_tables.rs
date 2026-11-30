@@ -29,3 +29,7 @@ mod runtime;
 pub(super) use self::contract::*;
 pub(super) use self::data::*;
 pub(super) use self::runtime::*;
+
+#[path = "native_runtime_tables/signature.rs"]
+mod signature;
+pub(super) use self::signature::*;

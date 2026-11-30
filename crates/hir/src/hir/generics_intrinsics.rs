@@ -962,6 +962,13 @@ pub fn runtime_intrinsic_names() -> &'static [&'static str] {
         "gpu.barrier",
         "alloc",
         "free",
+        "mem.alloc_zeroed",
+        "mem.alloc_aligned",
+        "mem.live_bytes",
+        "mem.peak_bytes",
+        "mem.live_allocations",
+        "mem.is_frozen",
+        "mem.is_null",
         "mem.freeze",
         "mem.unfreeze",
         "close",
@@ -1351,7 +1358,7 @@ pub(crate) fn i32_type() -> Type {
     }
 }
 
-pub(crate) fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
+pub fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
     let i32 = i32_type();
     let i64 = Type::Int {
         signed: true,
@@ -1667,7 +1674,11 @@ pub(crate) fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
         "gpu.block_dim_x" | "gpu.block_dim_y" | "gpu.block_dim_z" => (vec![], i32.clone()),
         "gpu.grid_dim_x" | "gpu.grid_dim_y" | "gpu.grid_dim_z" => (vec![], i32.clone()),
         "gpu.barrier" => (vec![], Type::Void),
-        "alloc" => (vec![usize_ty], ptr_u8.clone()),
+        "alloc" | "mem.alloc_zeroed" => (vec![usize_ty], ptr_u8.clone()),
+        "mem.alloc_aligned" => (vec![usize_ty.clone(), usize_ty], ptr_u8.clone()),
+        "mem.live_bytes" | "mem.peak_bytes" | "mem.live_allocations" => (vec![], usize_ty),
+        "mem.is_frozen" => (vec![], i32.clone()),
+        "mem.is_null" => (vec![ptr_u8.clone()], i32.clone()),
         "free" => (vec![ptr_u8], Type::Void),
         "mem.freeze" | "mem.unfreeze" => (vec![], Type::Void),
         "close" => (vec![http_handle.clone()], Type::Void),

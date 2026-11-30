@@ -27,10 +27,7 @@ pub(crate) fn clif_simd_lane_type(kind: &str) -> Option<ClifType> {
 }
 
 pub(crate) fn clif_simd_ptr_alignment(kind: &str, op: &str) -> Option<i64> {
-    if !op.contains("_aligned_") {
-        return None;
-    }
-    Some(if kind == "mask32x4" { 4 } else { 16 })
+    portable_simd_pointer_alignment(kind, op)
 }
 
 pub(crate) fn clif_parse_simd_store_wrapper(callee: &str) -> Option<&'static str> {

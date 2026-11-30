@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) fn required_capability_for_callee(callee: &str) -> &'static str {
-    if matches!(callee, "alloc" | "free" | "mem.freeze" | "mem.unfreeze") {
+    if matches!(callee, "alloc" | "free") || callee.starts_with("mem.") {
         "mem"
     } else if callee.starts_with("http.") || callee.starts_with("route.") {
         "http"
@@ -316,13 +316,18 @@ pub(crate) fn native_runtime_contract_for_callee(
         blocking_behavior: default_blocking_behavior(import.callee),
     };
     match import.callee {
-        "alloc" => {
+        "alloc" | "mem.alloc_zeroed" | "mem.alloc_aligned" => {
             contract.arg_ownership = "borrow_size";
             contract.return_ownership = "owned_allocation";
+            contract.error_behavior =
+                "null_on_allocation_failure_invalid_alignment_overflow_or_freeze";
+            if import.callee == "mem.alloc_aligned" {
+                contract.arg_ownership = "borrow_size_and_alignment";
+            }
         }
         "mem.freeze" | "mem.unfreeze" => {
             contract.arg_ownership = "none";
-            contract.return_ownership = "status";
+            contract.return_ownership = "void";
         }
         "gpu.device_count" => {
             contract.arg_ownership = "none";
@@ -370,7 +375,8 @@ pub(crate) fn native_runtime_contract_for_callee(
         }
         "free" => {
             contract.arg_ownership = "consume_arg0";
-            contract.return_ownership = "status";
+            contract.return_ownership = "void";
+            contract.error_behavior = "abort_on_invalid_allocation_base";
         }
         "join" | "detach" | "cancel_task" => {
             contract.arg_ownership = "consume_arg0";

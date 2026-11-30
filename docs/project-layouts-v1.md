@@ -1,6 +1,6 @@
 # Project Layouts v1
 
-These are the canonical production layouts for larger Fozzy codebases.
+These are suggested production layouts for larger Fozzy codebases. Module names and boundaries are optional; manifest target paths select entry files.
 
 ## CLI App
 

@@ -8,6 +8,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+#[path = "lsp/core_surface.rs"]
+mod core_surface;
+
 use crate::command::{resolve_diagnostic_explain, LSP_DIAGNOSTIC_DATA_SCHEMA_VERSION};
 use crate::pipeline::{
     parse_program, parse_program_with_root_source, verify_file, verify_file_with_root_source,
@@ -205,6 +208,8 @@ struct SemanticRef {
 #[derive(Debug, Clone)]
 struct SemanticFile {
     path: PathBuf,
+    read_only: bool,
+    source_names: Vec<core_surface::SourceName>,
     decls: Vec<SemanticDecl>,
     refs: Vec<SemanticRef>,
 }
@@ -230,6 +235,7 @@ fn build_workspace_semantics(
     for doc in docs {
         files.push(build_semantic_file(&doc.path, &doc.text));
     }
+    files.extend(core_surface::semantic_files()?);
     Ok(WorkspaceSemantics { files })
 }
 
@@ -553,6 +559,8 @@ fn build_semantic_file(path: &Path, text: &str) -> SemanticFile {
     scopes[0].end_col = 0;
     SemanticFile {
         path: path.to_path_buf(),
+        read_only: false,
+        source_names: core_surface::source_names(text),
         decls,
         refs,
     }
@@ -1305,10 +1313,10 @@ pub fn definition_for_symbol(path: &Path, symbol: &str) -> Result<LspSymbol> {
     let resolved = resolve_source(path)?;
     let parsed = parse_program(&resolved.source_path)?;
     let symbols = index_semantic_symbols_from_paths(&parsed.module_paths)?;
-    symbols
-        .into_iter()
-        .find(|entry| entry.symbol == symbol)
-        .ok_or_else(|| anyhow!("symbol `{symbol}` not found"))
+    if let Some(found) = symbols.into_iter().find(|entry| entry.symbol == symbol) {
+        return Ok(found);
+    }
+    core_surface::definition(symbol)?.ok_or_else(|| anyhow!("symbol `{symbol}` not found"))
 }
 
 pub fn hover_for_symbol(path: &Path, symbol: &str) -> Result<Value> {
@@ -1343,7 +1351,10 @@ pub fn hover_for_symbol(path: &Path, symbol: &str) -> Result<Value> {
         _ => None,
     });
 
-    info.ok_or_else(|| anyhow!("symbol `{symbol}` not found"))
+    if let Some(info) = info {
+        return Ok(info);
+    }
+    core_surface::hover(symbol)?.ok_or_else(|| anyhow!("symbol `{symbol}` not found"))
 }
 
 pub fn rename_on_disk(path: &Path, from: &str, to: &str) -> Result<RenameSummary> {
@@ -1767,10 +1778,39 @@ fn lsp_completion(ws: &WorkspaceState, params: &Value) -> Result<Value> {
         return Ok(json!({"isIncomplete": false, "items": []}));
     };
     let file = &semantics.files[file_idx];
+    let character = params
+        .get("position")
+        .and_then(|p| p.get("character"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let doc = workspace_doc(ws, uri)?;
+    let row = doc.text.lines().nth(line).unwrap_or("");
+    let member = file
+        .source_names
+        .iter()
+        .filter(|name| {
+            name.line == line && character >= name.col && character <= name.col + name.len + 1
+        })
+        .find_map(|name| {
+            row.get(name.col..character)
+                .and_then(|prefix| prefix.rsplit_once('.'))
+                .map(|(namespace, _)| (namespace.to_string(), name.col))
+        })
+        .filter(|(namespace, _)| {
+            semantics
+                .files
+                .iter()
+                .filter(|file| file.read_only)
+                .any(|file| {
+                    file.decls
+                        .iter()
+                        .any(|decl| decl.name.starts_with(&format!("{namespace}.")))
+                })
+        });
     let mut ranked = Vec::<(usize, usize, String, usize, String)>::new();
     let mut seen = BTreeSet::<String>::new();
     for decl in &file.decls {
-        if decl.line > line {
+        if member.is_some() || decl.line > line {
             continue;
         }
         if !seen.insert(decl.name.clone()) {
@@ -1803,12 +1843,33 @@ fn lsp_completion(ws: &WorkspaceState, params: &Value) -> Result<Value> {
         })
         .collect::<Vec<_>>();
 
+    for api_file in semantics.files.iter().filter(|file| file.read_only) {
+        for decl in api_file.decls.iter().filter(|decl| decl.scope_id == 0) {
+            if let Some((namespace, _)) = &member {
+                if !decl.name.starts_with(&format!("{namespace}.")) {
+                    continue;
+                }
+            }
+            if seen.insert(decl.name.clone()) {
+                let mut item = json!({"label": decl.name, "kind": completion_kind(&decl.kind), "detail": decl.detail});
+                if let Some((namespace, start)) = &member {
+                    item["label"] = json!(decl
+                        .name
+                        .strip_prefix(&format!("{namespace}."))
+                        .unwrap_or(&decl.name));
+                    item["textEdit"] = json!({"range": symbol_range(line, *start, character - start), "newText": decl.name});
+                }
+                items.push(item);
+            }
+        }
+    }
+
     let keywords = [
         "fn", "host", "pure", "device", "kernel", "struct", "enum", "trait", "impl", "test",
         "async", "unsafe", "return", "if", "else", "while", "match", "let", "requires", "ensures",
         "defer", "mod", "use", "rpc",
     ];
-    for kw in keywords {
+    for kw in keywords.into_iter().filter(|_| member.is_none()) {
         if seen.insert(kw.to_string()) {
             items.push(json!({"label": kw, "kind": 14}));
         }
@@ -2050,6 +2111,9 @@ fn lsp_rename(ws: &WorkspaceState, params: &Value) -> Result<Value> {
     let Some((id, _)) = symbol_target_at_position(&semantics, &uri, line, character) else {
         return Ok(Value::Null);
     };
+    if semantics.files[id.file_idx].read_only {
+        bail!("core language symbols cannot be renamed");
+    }
     let mut changes = BTreeMap::<String, Vec<Value>>::new();
     for location in locations_for_decl(&semantics, id) {
         let Some(uri) = location.get("uri").and_then(Value::as_str) else {
@@ -2093,6 +2157,29 @@ fn symbol_target_at_position(
             ));
         }
     }
+    for reference in &file.source_names {
+        if reference.line == line
+            && character >= reference.col
+            && character < reference.col + reference.len
+        {
+            for (target_file, candidate) in semantics.files.iter().enumerate() {
+                if let Some((decl_idx, _)) = candidate
+                    .decls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, decl)| decl.scope_id == 0 && decl.name == reference.name)
+                {
+                    return Some((
+                        GlobalDeclId {
+                            file_idx: target_file,
+                            decl_idx,
+                        },
+                        (reference.line, reference.col, reference.len),
+                    ));
+                }
+            }
+        }
+    }
     for (decl_idx, decl) in file.decls.iter().enumerate() {
         if decl.line == line && character >= decl.col && character <= decl.col + decl.len {
             return Some((
@@ -2124,6 +2211,22 @@ fn locations_for_decl(semantics: &WorkspaceSemantics, id: GlobalDeclId) -> Vec<V
             }));
         }
     }
+    for file in semantics.files.iter().filter(|file| !file.read_only) {
+        let uri = path_to_uri(&file.path);
+        for reference in file
+            .source_names
+            .iter()
+            .filter(|reference| reference.name == decl.name)
+        {
+            if symbol_target_at_position(semantics, &uri, reference.line, reference.col)
+                .is_some_and(|(target, _)| target == id)
+            {
+                out.push(json!({"uri": uri, "range": symbol_range(reference.line, reference.col, reference.len)}));
+            }
+        }
+    }
+    out.sort_by_key(Value::to_string);
+    out.dedup();
     out
 }
 
@@ -2166,7 +2269,7 @@ fn call_context_at_position(
             if is_ident_byte(b) && b != b'.' {
                 let start = i;
                 let mut end = i + 1;
-                while end < bytes.len() && is_ident_byte(bytes[end]) && bytes[end] != b'.' {
+                while end < bytes.len() && is_ident_byte(bytes[end]) {
                     end += 1;
                 }
                 last_ident = Some(segment[start..end].to_string());
@@ -2216,7 +2319,7 @@ fn call_arg_positions(source: &str) -> Vec<(String, usize, usize, usize)> {
             }
             let start = i;
             let mut end = i + 1;
-            while end < bytes.len() && is_ident_byte(bytes[end]) && bytes[end] != b'.' {
+            while end < bytes.len() && is_ident_byte(bytes[end]) {
                 end += 1;
             }
             let callee = line[start..end].to_string();
@@ -3134,12 +3237,18 @@ fn resolve_source(path: &Path) -> Result<ResolvedSource> {
     manifest
         .validate()
         .map_err(|error| anyhow!("invalid fozzy.toml: {error}"))?;
-    let relative = manifest.primary_bin_path().ok_or_else(|| {
-        anyhow!(
-            "no [[target.bin]] entry in {} for source resolution",
-            manifest_path.display()
-        )
-    })?;
+    let relative = manifest
+        .target
+        .lib
+        .as_ref()
+        .map(|target| target.path.as_str())
+        .or_else(|| manifest.primary_bin_path())
+        .ok_or_else(|| {
+            anyhow!(
+                "no [target.lib] or [[target.bin]] entry in {} for source resolution",
+                manifest_path.display()
+            )
+        })?;
     Ok(ResolvedSource {
         source_path: path.join(relative),
     })
@@ -3912,5 +4021,136 @@ mod tests {
             .ok_or_else(|| anyhow!("missing lsp frame delimiter"))?;
         let body = &text[(split + marker.len())..];
         Ok(serde_json::from_str(body)?)
+    }
+}
+
+#[cfg(test)]
+mod core_surface_tests {
+    use super::*;
+
+    #[test]
+    fn core_capability_apis_support_hover_definition_signature_completion_and_references() {
+        let path = PathBuf::from("/tmp/fz-core-surface-unsaved.fzy");
+        let uri = path_to_uri(&path);
+        let text = "use core.mem;\nfn main() -> i32 {\n    let p = mem.alloc_aligned(16, 64)\n    let mode = env.get(\"MODE\")\n    free(p)\n    return 0\n}\n";
+        let mut ws = WorkspaceState::default();
+        ws.docs.insert(
+            uri.clone(),
+            Document {
+                path: path.clone(),
+                version: 1,
+                text: text.to_string(),
+            },
+        );
+        let row = text.lines().nth(2).unwrap();
+        let position = row.find("alloc_aligned").unwrap() + 3;
+        let params =
+            json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": position}});
+        let hover = lsp_hover_at_position(&ws, &params).unwrap();
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("mem.alloc_aligned(size: usize, alignment: usize) -> *mut u8"),
+            "{hover}"
+        );
+        let definition = lsp_definition_at_position(&ws, &params).unwrap();
+        let location = &definition.as_array().unwrap()[0];
+        let target = uri_to_path(location["uri"].as_str().unwrap()).unwrap();
+        assert_eq!(target.file_name().unwrap(), "mem.fzy");
+        assert!(std::fs::read_to_string(target)
+            .unwrap()
+            .contains("fn alloc_aligned"));
+        let signature = lsp_signature_help(&ws, &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": row.find(',').unwrap() + 1}})).unwrap();
+        assert_eq!(signature["activeParameter"], 1);
+        assert!(signature["signatures"][0]["label"]
+            .as_str()
+            .unwrap()
+            .contains("mem.alloc_aligned"));
+        assert!(lsp_rename(&ws, &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": position}, "newName": "renamed"})).is_err());
+        let semantics = workspace_semantics(&ws, Some(&uri)).unwrap();
+        let (id, _) = symbol_target_at_position(&semantics, &uri, 2, position).unwrap();
+        assert!(locations_for_decl(&semantics, id)
+            .iter()
+            .any(|location| location["uri"] == uri));
+        let builtin = lsp_hover_at_position(
+            &ws,
+            &json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": text.lines().nth(3).unwrap().find("env.get").unwrap() + 5}}),
+        )
+        .unwrap();
+        assert!(
+            builtin["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("env.get"),
+            "{builtin}"
+        );
+
+        let partial = "use core.mem;\nfn main() -> i32 {\n    let p = mem.al";
+        ws.docs.insert(
+            uri.clone(),
+            Document {
+                path,
+                version: 2,
+                text: partial.to_string(),
+            },
+        );
+        let completion = lsp_completion(&ws, &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": partial.lines().nth(2).unwrap().len()}})).unwrap();
+        let items = completion["items"].as_array().unwrap();
+        let aligned = items
+            .iter()
+            .find(|item| item["label"] == "alloc_aligned")
+            .unwrap();
+        assert_eq!(aligned["textEdit"]["newText"], "mem.alloc_aligned");
+        assert_eq!(aligned["textEdit"]["range"]["start"]["character"], 12);
+        assert!(!items
+            .iter()
+            .any(|item| item["label"] == "env.get" || item["label"] == "fn"));
+    }
+
+    #[test]
+    fn core_lookup_ignores_strings_and_comments() {
+        let names = core_surface::source_names(
+            "// mem.alloc_aligned\nlet s = \"mem.alloc_zeroed\"\nmem.live_bytes()\n",
+        );
+        assert!(!names
+            .iter()
+            .any(|name| name.name == "mem.alloc_aligned" || name.name == "mem.alloc_zeroed"));
+        assert!(names.iter().any(|name| name.name == "mem.live_bytes"));
+    }
+}
+
+#[cfg(test)]
+mod library_core_lsp_tests {
+    use super::*;
+    #[test]
+    fn library_root_lsp_resolves_custom_target_path_and_core_api() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fz-library-lsp-{suffix}"));
+        std::fs::create_dir_all(root.join("code")).unwrap();
+        std::fs::write(root.join("fozzy.toml"), "[package]\nname=\"ide_lib\"\nversion=\"0.1.0\"\n[target.lib]\nname=\"ide_lib\"\npath=\"code/entry.fzy\"\n").unwrap();
+        std::fs::write(
+            root.join("code/entry.fzy"),
+            "use core.mem;\npub fn answer() -> i32 { return 42 }\n",
+        )
+        .unwrap();
+        assert!(hover_for_symbol(&root, "answer").unwrap()["signature"]
+            .as_str()
+            .unwrap()
+            .contains("answer"));
+        assert!(
+            hover_for_symbol(&root, "mem.alloc_aligned").unwrap()["signature"]
+                .as_str()
+                .unwrap()
+                .contains("usize")
+        );
+        assert!(definition_for_symbol(&root, "mem.alloc_aligned")
+            .unwrap()
+            .file
+            .ends_with("mem.fzy"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

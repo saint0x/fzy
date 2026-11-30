@@ -23,6 +23,11 @@ pub(crate) struct NativeTestRuntime {
     sql_counters: BTreeMap<String, i32>,
     sql_rows: BTreeMap<String, BTreeMap<String, String>>,
     clock: i32,
+    memory_allocations: BTreeMap<i32, i32>,
+    memory_next_address: i32,
+    memory_live_bytes: i32,
+    memory_peak_bytes: i32,
+    memory_frozen: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +52,11 @@ impl NativeTestRuntime {
             sql_counters: BTreeMap::new(),
             sql_rows: BTreeMap::new(),
             clock: 0,
+            memory_allocations: BTreeMap::new(),
+            memory_next_address: 4096,
+            memory_live_bytes: 0,
+            memory_peak_bytes: 0,
+            memory_frozen: false,
         }
     }
 
@@ -68,6 +78,81 @@ impl NativeTestRuntime {
         args: Vec<Value>,
     ) -> Result<Value, TestExecError> {
         match callee_name {
+            "alloc" | "mem.alloc_zeroed" | "mem.alloc_aligned" => {
+                expect_arity(
+                    callee_name,
+                    &args,
+                    if callee_name == "mem.alloc_aligned" {
+                        2
+                    } else {
+                        1
+                    },
+                )?;
+                let size = require_i32(&args[0], callee_name)?;
+                let alignment = if args.len() == 2 {
+                    require_i32(&args[1], callee_name)?
+                } else {
+                    16
+                };
+                if self.memory_frozen
+                    || size < 0
+                    || alignment < 8
+                    || !(alignment as u32).is_power_of_two()
+                {
+                    return Ok(Value::I32(0));
+                }
+                let Some(address) = self
+                    .memory_next_address
+                    .checked_add(alignment - 1)
+                    .map(|value| value & !(alignment - 1))
+                else {
+                    return Ok(Value::I32(0));
+                };
+                let Some(next) = address.checked_add(size.max(1)) else {
+                    return Ok(Value::I32(0));
+                };
+                let Some(live) = self.memory_live_bytes.checked_add(size) else {
+                    return Ok(Value::I32(0));
+                };
+                self.memory_allocations.insert(address, size);
+                self.memory_next_address = next;
+                self.memory_live_bytes = live;
+                self.memory_peak_bytes = self.memory_peak_bytes.max(live);
+                Ok(Value::I32(address))
+            }
+            "mem.is_null" => {
+                expect_arity(callee_name, &args, 1)?;
+                Ok(Value::I32(i32::from(
+                    require_i32(&args[0], callee_name)? == 0,
+                )))
+            }
+            "free" => {
+                expect_arity(callee_name, &args, 1)?;
+                let address = require_i32(&args[0], callee_name)?;
+                if address != 0 {
+                    let size = self.memory_allocations.remove(&address).ok_or_else(|| {
+                        TestExecError::Failed(
+                            "free requires the base of a live FZY allocation".to_string(),
+                        )
+                    })?;
+                    self.memory_live_bytes -= size;
+                }
+                Ok(Value::I32(0))
+            }
+            "mem.freeze" | "mem.unfreeze" => {
+                expect_arity(callee_name, &args, 0)?;
+                self.memory_frozen = callee_name == "mem.freeze";
+                Ok(Value::I32(0))
+            }
+            "mem.is_frozen" | "mem.live_bytes" | "mem.peak_bytes" | "mem.live_allocations" => {
+                expect_arity(callee_name, &args, 0)?;
+                Ok(Value::I32(match callee_name {
+                    "mem.is_frozen" => i32::from(self.memory_frozen),
+                    "mem.live_bytes" => self.memory_live_bytes,
+                    "mem.peak_bytes" => self.memory_peak_bytes,
+                    _ => self.memory_allocations.len() as i32,
+                }))
+            }
             "assert.eq_i32" => self.assert_eq_i32(args),
             "checkpoint" | "yield" | "pulse" | "recv" | "cancel" => {
                 expect_arity(callee_name, &args, 0)?;

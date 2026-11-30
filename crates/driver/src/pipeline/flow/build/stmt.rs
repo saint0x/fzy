@@ -9,6 +9,8 @@ impl ControlFlowBuilder {
         ty: &Option<ast::Type>,
         value: &ast::Expr,
     ) -> Result<()> {
+        let staged = self.stage_aggregate_value(current, value)?;
+        let value = &staged;
         if let Some(resolved) = resolve_pattern_source_expr(
             value,
             &self.known_pattern_values,
@@ -28,6 +30,65 @@ impl ControlFlowBuilder {
                 value: value.clone(),
             },
         )
+    }
+
+    fn stage_aggregate_operand(
+        &mut self,
+        current: CfgBlockId,
+        value: &ast::Expr,
+    ) -> Result<ast::Expr> {
+        if matches!(
+            value,
+            ast::Expr::Int(_)
+                | ast::Expr::Float { .. }
+                | ast::Expr::Char(_)
+                | ast::Expr::Bool(_)
+                | ast::Expr::Str(_)
+        ) {
+            return Ok(value.clone());
+        }
+        let temp = self.next_temp_name("operand");
+        self.lower_let_stmt(current, &temp, false, &None, value)?;
+        Ok(ast::Expr::Ident(temp))
+    }
+
+    fn stage_aggregate_value(
+        &mut self,
+        current: CfgBlockId,
+        value: &ast::Expr,
+    ) -> Result<ast::Expr> {
+        let mut staged = value.clone();
+        match &mut staged {
+            ast::Expr::Group(inner) => **inner = self.stage_aggregate_value(current, inner)?,
+            ast::Expr::StructInit { fields, .. } | ast::Expr::ObjectLiteral(fields) => {
+                for (_, operand) in fields {
+                    *operand = self.stage_aggregate_operand(current, operand)?;
+                }
+            }
+            ast::Expr::Tuple(items) | ast::Expr::ArrayLiteral(items) => {
+                for operand in items {
+                    *operand = self.stage_aggregate_operand(current, operand)?;
+                }
+            }
+            ast::Expr::EnumInit {
+                payload,
+                named_payload,
+                ..
+            } => {
+                for operand in payload {
+                    *operand = self.stage_aggregate_operand(current, operand)?;
+                }
+                for (_, operand) in named_payload {
+                    *operand = self.stage_aggregate_operand(current, operand)?;
+                }
+            }
+            ast::Expr::Range { start, end, .. } => {
+                **start = self.stage_aggregate_operand(current, start)?;
+                **end = self.stage_aggregate_operand(current, end)?;
+            }
+            _ => {}
+        }
+        Ok(staged)
     }
 
     pub(super) fn lower_let_pattern_stmt(
@@ -62,6 +123,8 @@ impl ControlFlowBuilder {
         target: &str,
         value: &ast::Expr,
     ) -> Result<()> {
+        let staged = self.stage_aggregate_value(current, value)?;
+        let value = &staged;
         if let Some(resolved) = resolve_pattern_source_expr(
             value,
             &self.known_pattern_values,
@@ -106,25 +169,60 @@ impl ControlFlowBuilder {
         expr: Option<&ast::Expr>,
         scope_defer_base: usize,
     ) -> Result<Option<CfgBlockId>> {
+        self.lower_return_value(current, expr)?;
+        self.active_defers.truncate(scope_defer_base);
+        Ok(None)
+    }
+
+    // Return expressions share control flow and cleanup ordering across native backends.
+    // Keep the defer stack intact while emitting sibling terminal paths.
+    pub(super) fn lower_return_value(
+        &mut self,
+        current: CfgBlockId,
+        expr: Option<&ast::Expr>,
+    ) -> Result<()> {
+        match expr {
+            Some(ast::Expr::Group(inner)) => {
+                return self.lower_return_value(current, Some(inner));
+            }
+            Some(ast::Expr::Match { scrutinee, arms }) => {
+                let mut returning_arms = arms.clone();
+                for arm in &mut returning_arms {
+                    arm.returns = true;
+                }
+                self.lower_match_stmt(current, scrutinee, &returning_arms)?;
+                return Ok(());
+            }
+            Some(ast::Expr::If {
+                condition,
+                then_expr,
+                else_expr,
+            }) => {
+                let then_block = self.new_block();
+                let else_block = self.new_block();
+                self.terminate(
+                    current,
+                    ControlFlowTerminator::Branch {
+                        condition: *condition.clone(),
+                        then_target: then_block,
+                        else_target: else_block,
+                    },
+                )?;
+                self.lower_return_value(then_block, Some(then_expr))?;
+                self.lower_return_value(else_block, Some(else_expr))?;
+                return Ok(());
+            }
+            _ => {}
+        }
         let return_expr = if let Some(expr) = expr {
             let temp = self.next_temp_name("return");
-            self.append_stmt(
-                current,
-                ast::Stmt::Let {
-                    name: temp.clone(),
-                    mutable: false,
-                    ty: None,
-                    value: expr.clone(),
-                },
-            )?;
+            self.lower_let_stmt(current, &temp, false, &None, expr)?;
             Some(ast::Expr::Ident(temp))
         } else {
             None
         };
         self.append_deferred_cleanup_from(current, 0)?;
-        self.active_defers.truncate(scope_defer_base);
-        self.terminate(current, ControlFlowTerminator::Return(return_expr))?;
-        Ok(None)
+        self.terminate(current, ControlFlowTerminator::Return(return_expr))
     }
 
     pub(super) fn lower_break_stmt(

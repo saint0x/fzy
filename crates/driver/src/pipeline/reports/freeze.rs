@@ -52,7 +52,7 @@ pub(crate) fn is_unfreeze_phase_call(callee: &str) -> bool {
 }
 
 pub(crate) fn is_memory_phase_alloc_like_callee(callee: &str) -> bool {
-    callee == "alloc" || callee.ends_with(".alloc") || callee.starts_with("gpu.alloc_")
+    hir::is_allocation_intrinsic(callee)
 }
 
 pub(crate) fn build_freeze_phase_summaries(

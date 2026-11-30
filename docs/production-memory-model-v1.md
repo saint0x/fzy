@@ -15,6 +15,19 @@
 - `alloc(...)` / `free(...)` remain part of safe code when the compiler can still track ownership, provenance, and cleanup.
 - Use-after-move and double-consume are verifier errors.
 
+## Explicit Native Allocation
+
+- `alloc(size: usize)` returns a uniquely owned `*mut u8` aligned for native scalar types and at least 16 bytes for phase-1 SIMD.
+- `mem.alloc_zeroed(size: usize)` returns an owned zero-filled block.
+- `mem.alloc_aligned(size: usize, alignment: usize)` returns an owned block with the requested power-of-two alignment. Alignment must be at least the native pointer size.
+- Allocation failure, invalid alignment, arithmetic overflow, and a frozen explicit-allocation phase return a null pointer. Use `mem.is_null(ptr)` to observe failure without transferring ownership. `free(null)` is valid.
+- Pair every successful owner with `free(ptr)` or `defer free(ptr)`. The verifier tracks the new allocation entry points just like `alloc`.
+- `free` requires the original base pointer of a live FZY allocation. Foreign allocations require their provider's deallocator. Interior, stale, and foreign pointers fail closed in the native runtime.
+- `mem.freeze()` and `mem.unfreeze()` synchronize a process-wide gate for explicit native allocations. Freeing existing allocations remains permitted while frozen. `mem.is_frozen()` reports the gate state. Strict compilation also rejects allocating calls along frozen control-flow paths.
+- `mem.live_bytes()`, `mem.peak_bytes()`, and `mem.live_allocations()` report explicit allocation payload bytes/counts under the same native lock. Zero-size allocations have a non-null, independently freeable address and contribute zero payload bytes.
+- Payload counters exclude registry/header overhead, allocator rounding, runtime containers, intern tables, GPU allocations, and foreign-library allocations. These APIs do not establish a bound on total heap or process resident memory. Physical FzBounds enforcement must include those separate owners and their backing reservations.
+- Deterministic test execution models the explicit ownership/counter/freeze contract with deterministic addresses; the native backend regression exercises real allocation, zeroing, alignment, SIMD pointer access, and concurrent allocation/free.
+
 ## Borrowing And Aliasing
 
 - Borrowed references are non-owning.

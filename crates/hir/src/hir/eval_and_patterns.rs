@@ -1680,6 +1680,27 @@ fn exec_test_expr(
                 exec_test_expr(else_expr, env, functions, state)
             }
         }
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            let start = exec_test_expr(start, env, functions, state)?;
+            let end = exec_test_expr(end, env, functions, state)?;
+            let (Value::I32(start), Value::I32(end)) = (start, end) else {
+                return Err(TestExecError::Unsupported(
+                    "range bounds must be integers".to_string(),
+                ));
+            };
+            Ok(Value::Struct {
+                _name: "Range".to_string(),
+                fields: BTreeMap::from([
+                    ("start".to_string(), Value::I32(start)),
+                    ("end".to_string(), Value::I32(end)),
+                    ("inclusive".to_string(), Value::Bool(*inclusive)),
+                ]),
+            })
+        }
         Expr::FieldAccess { .. }
         | Expr::Unary { .. }
         | Expr::Match { .. }
@@ -1690,7 +1711,6 @@ fn exec_test_expr(
         | Expr::StructInit { .. }
         | Expr::EnumInit { .. }
         | Expr::TryCatch { .. }
-        | Expr::Range { .. }
         | Expr::ObjectLiteral(_)
         | Expr::Index { .. }
         | Expr::Await(_)
@@ -1798,6 +1818,7 @@ fn exec_test_block(
                     )?;
                 }
                 loop {
+                    state.step("evaluating for iteration")?;
                     if let Some(condition) = condition {
                         if !truthy(&exec_test_expr(condition, env, functions, state)?) {
                             break;
@@ -1850,6 +1871,7 @@ fn exec_test_block(
                 } else {
                     current < end
                 } {
+                    state.step("evaluating for-in iteration")?;
                     env.insert(binding.clone(), Value::I32(current));
                     match exec_test_block(body, env, functions, state)? {
                         TestExecFlow::Continue | TestExecFlow::ContinueLoop => {}
@@ -1861,10 +1883,14 @@ fn exec_test_block(
                             return Ok(TestExecFlow::Return(value));
                         }
                     }
+                    if current == end {
+                        break;
+                    }
                     current += 1;
                 }
             }
             Stmt::Loop { body } => loop {
+                state.step("evaluating loop iteration")?;
                 match exec_test_block(body, env, functions, state)? {
                     TestExecFlow::Continue | TestExecFlow::ContinueLoop => {}
                     TestExecFlow::Break => break,

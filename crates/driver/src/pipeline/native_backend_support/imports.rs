@@ -10,73 +10,21 @@ pub(crate) fn declare_native_runtime_imports(
             continue;
         }
         let mut sig = module.make_signature();
-        let mut params = Vec::with_capacity(import.arity);
-        let mut ret = Some(types::I32);
-        match import.callee {
-            "alloc" => {
-                params.push(pointer_sized_clif_type());
-                sig.params.push(AbiParam::new(pointer_sized_clif_type()));
-                sig.returns.push(AbiParam::new(pointer_sized_clif_type()));
-                ret = Some(pointer_sized_clif_type());
-            }
-            "free" => {
-                params.push(pointer_sized_clif_type());
-                sig.params.push(AbiParam::new(pointer_sized_clif_type()));
-                ret = None;
-            }
-            "gpu.device_memory_bytes" => {
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                sig.returns.push(AbiParam::new(types::I64));
-                ret = Some(types::I64);
-            }
-            "gpu.upload_f32" | "gpu.upload_i32" | "gpu.upload_u32" => {
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                params.push(pointer_sized_clif_type());
-                sig.params.push(AbiParam::new(pointer_sized_clif_type()));
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                sig.returns.push(AbiParam::new(types::I32));
-            }
-            "gpu.download_f32" | "gpu.download_i32" | "gpu.download_u32" => {
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                sig.returns.push(AbiParam::new(pointer_sized_clif_type()));
-                ret = Some(pointer_sized_clif_type());
-            }
-            "gpu.slice" => {
-                for _ in 0..import.arity {
-                    params.push(types::I32);
-                    sig.params.push(AbiParam::new(types::I32));
-                }
-                sig.returns.push(AbiParam::new(pointer_sized_clif_type()));
-                ret = Some(pointer_sized_clif_type());
-            }
-            "gpu.launch0" | "gpu.launch1" | "gpu.launch2" | "gpu.launch3" | "gpu.launch4" => {
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                params.push(types::I32);
-                sig.params.push(AbiParam::new(types::I32));
-                for _ in 5..import.arity {
-                    params.push(pointer_sized_clif_type());
-                    sig.params.push(AbiParam::new(pointer_sized_clif_type()));
-                }
-                sig.returns.push(AbiParam::new(types::I32));
-            }
-            _ => {
-                for _ in 0..import.arity {
-                    params.push(types::I32);
-                    sig.params.push(AbiParam::new(types::I32));
-                }
-                sig.returns.push(AbiParam::new(types::I32));
-            }
+        let abi = native_runtime_signature(import).map_err(|error| anyhow!(error))?;
+        let map_type = |ty| match ty {
+            NativeAbiType::I32 => types::I32,
+            NativeAbiType::I64 => types::I64,
+            NativeAbiType::F32 => types::F32,
+            NativeAbiType::F64 => types::F64,
+            NativeAbiType::Pointer => pointer_sized_clif_type(),
+        };
+        let params = abi.params.into_iter().map(map_type).collect::<Vec<_>>();
+        for ty in &params {
+            sig.params.push(AbiParam::new(*ty));
+        }
+        let ret = abi.ret.map(map_type);
+        if let Some(ty) = ret {
+            sig.returns.push(AbiParam::new(ty));
         }
         let id = module
             .declare_function(import.symbol, Linkage::Import, &sig)
@@ -91,6 +39,7 @@ pub(crate) fn declare_native_runtime_imports(
         function_signatures.insert(
             import.callee.to_string(),
             ClifFunctionSignature {
+                ast_return_type: None,
                 params,
                 ret,
                 sret: None,
@@ -176,6 +125,7 @@ pub(crate) fn declare_native_runtime_imports(
         function_signatures.insert(
             callee.to_string(),
             ClifFunctionSignature {
+                ast_return_type: None,
                 params,
                 ret,
                 sret: None,
@@ -214,6 +164,7 @@ pub(crate) fn declare_native_data_plane_imports(
         function_signatures.insert(
             import.callee.to_string(),
             ClifFunctionSignature {
+                ast_return_type: None,
                 params: (0..import.arity).map(|_| types::I32).collect(),
                 ret: Some(types::I32),
                 sret: None,

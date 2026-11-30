@@ -41,6 +41,64 @@ mod tests {
     }
 
     #[test]
+    fn manual_memory_surface_is_inspectable_and_resolves_in_lsp() {
+        let output = run(
+            Command::InspectStdlib {
+                module: "mem".to_string(),
+            },
+            Format::Json,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(report["parse"], "ok");
+        let module_source = report["source"].as_str().unwrap();
+        for name in [
+            "alloc_zeroed",
+            "alloc_aligned",
+            "is_null",
+            "is_frozen",
+            "live_bytes",
+            "peak_bytes",
+            "live_allocations",
+        ] {
+            assert!(
+                module_source.contains(&format!("fn {name}(")),
+                "missing {name}"
+            );
+        }
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("fozzylang-memory-lsp-{suffix}.fzy"));
+        std::fs::write(&path, "use core.mem;\nfn main() -> i32 { let p = mem.alloc_aligned(16, 64); free(p); return 0 }\n").unwrap();
+        let hover = run(
+            Command::LspHover {
+                path: path.clone(),
+                symbol: "mem.alloc_aligned".to_string(),
+            },
+            Format::Json,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&hover).unwrap();
+        let signature = payload["hover"]["signature"].as_str().unwrap();
+        assert!(
+            signature.contains("usize") && signature.contains("*mut u8"),
+            "{signature}"
+        );
+        let definition = run(
+            Command::LspDefinition {
+                path: path.clone(),
+                symbol: "mem.alloc_aligned".to_string(),
+            },
+            Format::Json,
+        )
+        .unwrap();
+        assert!(definition.contains("mem.fzy"), "{definition}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn inspect_stdlib_process_reports_embedded_source() {
         let output = run(
             Command::InspectStdlib {
@@ -3874,17 +3932,25 @@ fn main() -> i32 {
             .clone()
             .expect("build artifact should include output path");
 
-        let direct = std::process::Command::new(&binary)
-            .args([
-                "build",
-                "--project",
-                fixture_root.to_string_lossy().as_ref(),
-                "--config",
-                config_path.to_string_lossy().as_ref(),
-            ])
-            .output()
-            .expect("direct binary should run");
-        assert_eq!(direct.status.code(), Some(0));
+        let args = vec![
+            "build".to_string(),
+            "--project".to_string(),
+            fixture_root.display().to_string(),
+            "--config".to_string(),
+            config_path.display().to_string(),
+        ];
+        let direct = run_native_binary_with_bounds(
+            &binary,
+            &args,
+            super::super::dispatch::RunBounds {
+                max_seconds: Some(10),
+                exit_on_healthcheck: None,
+                smoke_http: None,
+            },
+            false,
+        )
+        .expect("direct binary should run");
+        assert_eq!(direct.exit_code, 0, "{}", direct.stderr);
         assert!(std::fs::read_to_string(&report_path)
             .expect("report should exist after direct run")
             .contains("\"status\":\"0\""));
@@ -3907,7 +3973,7 @@ fn main() -> i32 {
                 record: None,
                 host_backends: false,
                 backend: Some("cranelift".to_string()),
-                max_seconds: None,
+                max_seconds: Some(10),
                 exit_on_healthcheck: None,
                 smoke_http: None,
             },
@@ -6540,6 +6606,61 @@ fn main() -> i32 {
     }
 
     #[test]
+    fn native_test_manual_memory_model_matches_owned_allocation_lifecycle() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source =
+            std::env::temp_dir().join(format!("fozzylang-test-manual-memory-{suffix}.fzy"));
+        std::fs::write(
+            &source,
+            r#"
+use core.mem;
+fn allocate() -> i32 {
+    let a = mem.alloc_zeroed(17)
+    defer free(a)
+    let b = mem.alloc_aligned(23, 64)
+    defer free(b)
+    if mem.live_bytes() != 40 { return 1 }
+    if mem.live_allocations() != 2 { return 2 }
+    return 0
+}
+test "memory" {
+    assert.eq_i32(allocate(), 0)
+    if mem.live_bytes() != 0 || mem.live_allocations() != 0 { assert.eq_i32(0, 1) }
+    mem.freeze()
+    assert.eq_i32(mem.is_frozen(), 1)
+    mem.unfreeze()
+    assert.eq_i32(mem.is_frozen(), 0)
+}
+fn main() -> i32 { return 0 }
+"#,
+        )
+        .unwrap();
+        let output = run(
+            Command::Test {
+                path: source.clone(),
+                deterministic: true,
+                strict_verify: true,
+                safe_profile: false,
+                seed: Some(42),
+                record: None,
+                host_backends: false,
+                backend: None,
+                scheduler: Some("fifo".to_string()),
+                rich_artifacts: false,
+                filter: None,
+            },
+            Format::Json,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(report["passedTests"], 1, "{report}");
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
     fn native_test_executes_body_and_reports_assertion_failure() {
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -7507,69 +7628,33 @@ fn main() -> i32 {\n\
     }
 
     #[test]
-    fn dx_check_rejects_tests_declared_in_main() {
+    fn dx_check_accepts_custom_layout_inline_tests_and_item_order() {
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock should be after epoch")
+            .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("fozzylang-dx-bad-{suffix}"));
-        std::fs::create_dir_all(root.join("src/api")).expect("api dir should be created");
-        std::fs::create_dir_all(root.join("src/model")).expect("model dir should be created");
-        std::fs::create_dir_all(root.join("src/services")).expect("services dir should be created");
-        std::fs::create_dir_all(root.join("src/runtime")).expect("runtime dir should be created");
-        std::fs::create_dir_all(root.join("src/cli")).expect("cli dir should be created");
-        std::fs::create_dir_all(root.join("src/tests")).expect("tests dir should be created");
+        let root = std::env::temp_dir().join(format!("fozzylang-dx-custom-{suffix}"));
+        std::fs::create_dir_all(root.join("code")).unwrap();
+        std::fs::write(root.join("fozzy.toml"),
+            "[package]\nname=\"dx_custom\"\nversion=\"0.1.0\"\n[[target.bin]]\nname=\"dx_custom\"\npath=\"code/entry.fzy\"\n").unwrap();
+        std::fs::write(root.join("code/entry.fzy"),
+            "mod domain;\nfn main() -> i32 { return domain.answer() }\ntest \"inline\" {}\nfn helper() -> i32 { return 0 }\n").unwrap();
         std::fs::write(
-            root.join("fozzy.toml"),
-            "[package]\nname=\"dx_bad\"\nversion=\"0.1.0\"\n\n[[target.bin]]\nname=\"dx_bad\"\npath=\"src/main.fzy\"\n",
+            root.join("code/domain.fzy"),
+            "fn answer() -> i32 { return 0 }\n",
         )
-        .expect("manifest should be written");
+        .unwrap();
+        let output = dx_check_command(&root, true, Format::Json).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["issues"], serde_json::json!([]));
         std::fs::write(
-            root.join("src/main.fzy"),
-            "mod api;\nmod model;\nmod services;\nmod runtime;\nmod cli;\nmod tests;\ntest \"bad\" {}\nfn main() -> i32 { return 0 }\n",
+            root.join("code/domain.fzy"),
+            "fn answer() -> i32 { return missing_symbol }\n",
         )
-        .expect("main should be written");
-        std::fs::write(
-            root.join("src/api/mod.fzy"),
-            "fn touch() -> i32 {\n    return 0\n}\n",
-        )
-        .expect("api mod should be written");
-        std::fs::write(
-            root.join("src/model/mod.fzy"),
-            "fn preflight() -> i32 {\n    return 0\n}\n",
-        )
-        .expect("model mod should be written");
-        std::fs::write(
-            root.join("src/services/mod.fzy"),
-            "fn boot_all() -> i32 {\n    return 0\n}\n",
-        )
-        .expect("services mod should be written");
-        std::fs::write(
-            root.join("src/runtime/mod.fzy"),
-            "fn start() -> i32 {\n    return 0\n}\n",
-        )
-        .expect("runtime mod should be written");
-        std::fs::write(
-            root.join("src/cli/mod.fzy"),
-            "fn boot() -> i32 {\n    return 0\n}\n",
-        )
-        .expect("cli mod should be written");
-        std::fs::write(root.join("src/tests/mod.fzy"), "mod smoke;\n")
-            .expect("tests mod should be written");
-        std::fs::write(root.join("src/tests/smoke.fzy"), "test \"det\" {}\n")
-            .expect("smoke test should be written");
-
-        let error = run(
-            Command::DxCheck {
-                path: root.clone(),
-                strict: true,
-            },
-            Format::Text,
-        )
-        .expect_err("dx-check should fail");
-        assert!(!error.to_string().trim().is_empty());
-
-        let _ = std::fs::remove_dir_all(root);
+        .unwrap();
+        assert!(dx_check_command(&root, true, Format::Json).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

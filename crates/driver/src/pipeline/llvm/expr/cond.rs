@@ -11,9 +11,6 @@ pub(crate) fn llvm_emit_condition_value(
             llvm_emit_condition_value(inner, ctx, string_literal_ids, task_ref_ids)
         }
         ast::Expr::Binary { op, left, right } => {
-            let lhs = llvm_emit_expr(left, ctx, string_literal_ids, task_ref_ids)?;
-            let rhs = llvm_emit_expr_as(right, ctx, string_literal_ids, task_ref_ids, &lhs.ty)?;
-            let pred = ctx.value();
             let cc = match op {
                 ast::BinaryOp::Eq => Some(("eq", "oeq")),
                 ast::BinaryOp::Neq => Some(("ne", "une")),
@@ -24,6 +21,9 @@ pub(crate) fn llvm_emit_condition_value(
                 _ => None,
             };
             if let Some(cc) = cc {
+                let lhs = llvm_emit_expr(left, ctx, string_literal_ids, task_ref_ids)?;
+                let rhs = llvm_emit_expr_as(right, ctx, string_literal_ids, task_ref_ids, &lhs.ty)?;
+                let pred = ctx.value();
                 if llvm_is_float_ty(&lhs.ty) {
                     ctx.code.push_str(&format!(
                         "  {pred} = fcmp {} {} {}, {}\n",

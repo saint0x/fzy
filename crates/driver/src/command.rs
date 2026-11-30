@@ -1,3 +1,4 @@
+use crate::pipeline::native_target_profile_report;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::error::Error as StdError;
 use std::fmt;

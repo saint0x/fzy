@@ -42,7 +42,7 @@ fn llvm_parse_array_ir_type_local(ty: &str) -> Option<(usize, String)> {
     Some((len, element_ty.trim().to_string()))
 }
 
-fn llvm_aggregate_width_for_ast_type(target_ty: &ast::Type) -> usize {
+pub(crate) fn llvm_aggregate_width_for_ast_type(target_ty: &ast::Type) -> usize {
     llvm_aggregate_width_for_ir_type(&llvm_ir_type_for_ast_type(target_ty))
 }
 

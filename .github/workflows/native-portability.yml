@@ -1,0 +1,31 @@
+name: Native portability
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-portability-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend-contracts:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.92.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install qualified Rust toolchain
+        run: rustup toolchain install 1.92.0 --profile minimal
+      - name: Verify native C compiler
+        run: clang --version
+      - name: Compile regression harness
+        run: cargo test --workspace --no-run --locked
+      - name: Run shared semantics and native ABI regressions
+        run: python3 scripts/verify_compiler_correctness.py

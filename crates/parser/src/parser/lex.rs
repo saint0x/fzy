@@ -1,89 +1,11 @@
 use crate::*;
 
-pub(crate) struct CoreStdlibBinding {
-    pub(crate) name: &'static str,
-    pub(crate) module_name: Option<&'static str>,
-}
-
-pub(crate) fn core_stdlib_binding(name: &str) -> Option<CoreStdlibBinding> {
-    match name {
-        "process" => Some(CoreStdlibBinding {
-            name: "process",
-            module_name: Some("process"),
-        }),
-        "term" => Some(CoreStdlibBinding {
-            name: "term",
-            module_name: Some("term"),
-        }),
-        "thread" => Some(CoreStdlibBinding {
-            name: "thread",
-            module_name: Some("thread"),
-        }),
-        "concurrency" => Some(CoreStdlibBinding {
-            name: "concurrency",
-            module_name: Some("concurrency"),
-        }),
-        "log" => Some(CoreStdlibBinding {
-            name: "log",
-            module_name: Some("log"),
-        }),
-        "security" => Some(CoreStdlibBinding {
-            name: "security",
-            module_name: Some("security"),
-        }),
-        "simd" => Some(CoreStdlibBinding {
-            name: "simd",
-            module_name: Some("simd"),
-        }),
-        "bytes" => Some(CoreStdlibBinding {
-            name: "bytes",
-            module_name: Some("bytes"),
-        }),
-        "gpu" => Some(CoreStdlibBinding {
-            name: "gpu",
-            module_name: Some("gpu"),
-        }),
-        "text" => Some(CoreStdlibBinding {
-            name: "text",
-            module_name: Some("text"),
-        }),
-        "io" => Some(CoreStdlibBinding {
-            name: "io",
-            module_name: Some("io"),
-        }),
-        "path" => Some(CoreStdlibBinding {
-            name: "path",
-            module_name: Some("path"),
-        }),
-        "http" => Some(CoreStdlibBinding {
-            name: "http",
-            module_name: Some("http"),
-        }),
-        "result" => Some(CoreStdlibBinding {
-            name: "result",
-            module_name: Some("result"),
-        }),
-        "env" => Some(CoreStdlibBinding {
-            name: "env",
-            module_name: None,
-        }),
-        "str" => Some(CoreStdlibBinding {
-            name: "str",
-            module_name: None,
-        }),
-        _ => None,
-    }
+pub(crate) fn core_stdlib_binding(name: &str) -> Option<ast::CoreModuleBinding> {
+    ast::core_module_binding(name).copied()
 }
 
 pub(crate) fn core_stdlib_implied_capability(name: &str) -> Option<&'static str> {
-    match name {
-        "thread" => Some("thread"),
-        "log" => Some("log"),
-        "security" => Some("rng"),
-        "http" => Some("http"),
-        "gpu" => Some("gpu"),
-        _ => None,
-    }
+    ast::core_module_binding(name).and_then(|binding| binding.capability)
 }
 
 pub(crate) fn parser_help(message: &str) -> Option<String> {

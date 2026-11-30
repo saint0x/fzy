@@ -168,6 +168,37 @@ pub(crate) fn backend_capability_diagnostics(
 ) -> Vec<diagnostics::Diagnostic> {
     let mut diagnostics = Vec::new();
     let backend = backend.trim().to_ascii_lowercase();
+    if NativeTargetProfile::host().is_none() {
+        struct SimdUse(bool);
+        impl ast::AstVisitor for SimdUse {
+            fn visit_expr(&mut self, expr: &ast::Expr) {
+                if matches!(expr, ast::Expr::Call { callee, .. } if callee.starts_with("simd.")) {
+                    self.0 = true;
+                }
+                ast::walk_expr(self, expr);
+            }
+        }
+        let mut usage = SimdUse(false);
+        for item in &module.items {
+            if let ast::Item::Function(function) = item {
+                usage.0 |= function
+                    .params
+                    .iter()
+                    .any(|param| type_contains_simd(&param.ty))
+                    || type_contains_simd(&function.return_type);
+                for stmt in &function.body {
+                    ast::AstVisitor::visit_stmt(&mut usage, stmt);
+                }
+            }
+        }
+        if usage.0 {
+            diagnostics.push(diagnostics::Diagnostic::new(diagnostics::Severity::Error,
+                format!("portable native SIMD has no qualified adapter for {}/{}", std::env::consts::OS, std::env::consts::ARCH),
+                Some("use a Linux or macOS x86_64/AArch64 target, or qualify a new native adapter before enabling SIMD".to_string()))
+                .with_catalog_key("native.simd_target_unsupported"));
+        }
+    }
+
     for item in &module.items {
         let ast::Item::Function(function) = item else {
             continue;

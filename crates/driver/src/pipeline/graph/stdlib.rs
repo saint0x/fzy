@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 
 pub(crate) fn merge_module_owned(root: &mut ast::Module, mut module: ast::Module) {
     root.items.append(&mut module.items);
@@ -10,20 +11,16 @@ pub(crate) fn merge_module_owned(root: &mut ast::Module, mut module: ast::Module
 }
 
 pub(crate) fn merge_imported_core_stdlib_modules(root: &mut ast::Module) -> Result<()> {
-    let imported = root
+    let mut pending = root
         .imports
         .iter()
-        .filter_map(|import| {
-            if import.path.len() == 1 {
-                embedded_core_stdlib_module_source(import.path[0].as_str())
-                    .map(|source| (import.path[0].clone(), source))
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+        .filter_map(|import| (import.path.len() == 1).then(|| import.path[0].clone()))
+        .collect::<VecDeque<_>>();
     let mut merged_names = HashSet::<String>::new();
-    for (module_name, source) in imported {
+    while let Some(module_name) = pending.pop_front() {
+        let Some(source) = embedded_core_stdlib_module_source(&module_name) else {
+            continue;
+        };
         if !merged_names.insert(module_name.clone()) {
             continue;
         }
@@ -33,12 +30,23 @@ pub(crate) fn merge_imported_core_stdlib_modules(root: &mut ast::Module) -> Resu
                 format_embedded_stdlib_parse_failure(&module_name, source, &diagnostics)
             )
         })?;
-        if matches!(module_name.as_str(), "log" | "thread" | "http")
-            && !module.capabilities.iter().any(|cap| cap == &module_name)
+        if let Some(capability) =
+            ast::core_module_binding(&module_name).and_then(|binding| binding.capability)
         {
-            module.capabilities.push(module_name.clone());
+            if !module.capabilities.iter().any(|cap| cap == capability) {
+                module.capabilities.push(capability.to_string());
+            }
         }
+        pending.extend(
+            module
+                .imports
+                .iter()
+                .filter_map(|import| (import.path.len() == 1).then(|| import.path[0].clone())),
+        );
         qualify_module_symbols(&mut module, &module_name, &HashMap::new());
+        // The intrinsic signature/runtime owns primitives. Facades add helpers,
+        // never recursive shadow definitions of the primitive itself.
+        module.items.retain(|item| !matches!(item, ast::Item::Function(function) if hir::is_runtime_intrinsic(&function.name)));
         merge_module_owned(root, module);
     }
     Ok(())
@@ -111,34 +119,60 @@ mod embedded_stdlib_dx_tests {
     }
 }
 
+pub(crate) fn embedded_core_stdlib_modules() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("bytes", include_str!("../../../../../core/src/bytes.fzy")),
+        (
+            "collections",
+            include_str!("../../../../../core/src/collections.fzy"),
+        ),
+        ("crypto", include_str!("../../../../../core/src/crypto.fzy")),
+        (
+            "duration",
+            include_str!("../../../../../core/src/duration.fzy"),
+        ),
+        (
+            "encoding",
+            include_str!("../../../../../core/src/encoding.fzy"),
+        ),
+        ("error", include_str!("../../../../../core/src/error.fzy")),
+        ("fs", include_str!("../../../../../core/src/fs.fzy")),
+        ("gpu", include_str!("../../../../../core/src/gpu.fzy")),
+        ("http", include_str!("../../../../../core/src/http.fzy")),
+        ("io", include_str!("../../../../../core/src/io.fzy")),
+        ("log", include_str!("../../../../../core/src/log.fzy")),
+        ("mem", include_str!("../../../../../core/src/mem.fzy")),
+        (
+            "network",
+            include_str!("../../../../../core/src/network.fzy"),
+        ),
+        ("path", include_str!("../../../../../core/src/path.fzy")),
+        ("proc", include_str!("../../../../../core/src/proc.fzy")),
+        (
+            "process",
+            include_str!("../../../../../core/src/process.fzy"),
+        ),
+        ("result", include_str!("../../../../../core/src/result.fzy")),
+        (
+            "security",
+            include_str!("../../../../../core/src/security.fzy"),
+        ),
+        ("simd", include_str!("../../../../../core/src/simd.fzy")),
+        (
+            "storage",
+            include_str!("../../../../../core/src/storage.fzy"),
+        ),
+        ("term", include_str!("../../../../../core/src/term.fzy")),
+        ("text", include_str!("../../../../../core/src/text.fzy")),
+        ("thread", include_str!("../../../../../core/src/thread.fzy")),
+        ("time", include_str!("../../../../../core/src/time.fzy")),
+    ]
+}
+
 pub(crate) fn embedded_core_stdlib_module_source(module_name: &str) -> Option<&'static str> {
-    match module_name {
-        "bytes" => Some(include_str!("../../../../../core/src/bytes.fzy")),
-        "collections" => Some(include_str!("../../../../../core/src/collections.fzy")),
-        "crypto" => Some(include_str!("../../../../../core/src/crypto.fzy")),
-        "duration" => Some(include_str!("../../../../../core/src/duration.fzy")),
-        "encoding" => Some(include_str!("../../../../../core/src/encoding.fzy")),
-        "error" => Some(include_str!("../../../../../core/src/error.fzy")),
-        "fs" => Some(include_str!("../../../../../core/src/fs.fzy")),
-        "gpu" => Some(include_str!("../../../../../core/src/gpu.fzy")),
-        "http" => Some(include_str!("../../../../../core/src/http.fzy")),
-        "io" => Some(include_str!("../../../../../core/src/io.fzy")),
-        "log" => Some(include_str!("../../../../../core/src/log.fzy")),
-        "mem" => Some(include_str!("../../../../../core/src/mem.fzy")),
-        "network" => Some(include_str!("../../../../../core/src/network.fzy")),
-        "path" => Some(include_str!("../../../../../core/src/path.fzy")),
-        "proc" => Some(include_str!("../../../../../core/src/proc.fzy")),
-        "process" => Some(include_str!("../../../../../core/src/process.fzy")),
-        "result" => Some(include_str!("../../../../../core/src/result.fzy")),
-        "security" => Some(include_str!("../../../../../core/src/security.fzy")),
-        "simd" => Some(include_str!("../../../../../core/src/simd.fzy")),
-        "storage" => Some(include_str!("../../../../../core/src/storage.fzy")),
-        "term" => Some(include_str!("../../../../../core/src/term.fzy")),
-        "text" => Some(include_str!("../../../../../core/src/text.fzy")),
-        "thread" => Some(include_str!("../../../../../core/src/thread.fzy")),
-        "time" => Some(include_str!("../../../../../core/src/time.fzy")),
-        _ => None,
-    }
+    embedded_core_stdlib_modules()
+        .iter()
+        .find_map(|(name, source)| (*name == module_name).then_some(*source))
 }
 
 pub(crate) fn format_module_cycle(stack: &[PathBuf], repeated: &Path) -> String {

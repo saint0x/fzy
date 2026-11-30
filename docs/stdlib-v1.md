@@ -167,6 +167,7 @@ let err = observed.stderr
 - Pair owned resources with same-scope `defer` cleanup whenever possible.
 - Canonical safe patterns include `defer free(ptr)` for heap memory, `defer proc.close(handle)` for process handles, `defer fs.close(file)` for filesystem handles, and `defer close(handle)` for other linear stdlib/runtime wrappers that expose bare `close(...)`.
 - `alloc(...)` / `free(...)` remain part of the safe subset when verifier tracking succeeds; they do not require `unsafe` unless combined with unchecked raw-memory operations.
+- `core.mem` exposes `alloc_zeroed`, `alloc_aligned`, `is_null`, `freeze`, `unfreeze`, `is_frozen`, `live_bytes`, `peak_bytes`, and `live_allocations`. Allocation results are owned and must be freed; null results are freeable. Byte counters cover explicit payloads, not whole-runtime or process memory. See `docs/production-memory-model-v1.md` for failure, alignment, and freeze contracts.
 
 ### Handle Contract Matrix
 

@@ -31,107 +31,15 @@ pub(crate) fn lower_llvm_ir_partitioned(
     let _ = writeln!(&mut out, "declare void @llvm.trap()");
     let used_imports = collect_used_native_runtime_imports(fir);
     for import in &used_imports {
-        match import.callee {
-            "alloc" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare {} @{}({})",
-                    llvm_pointer_int_type(),
-                    import.symbol,
-                    llvm_pointer_int_type()
-                );
-            }
-            "free" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare void @{}({})",
-                    import.symbol,
-                    llvm_pointer_int_type()
-                );
-            }
-            "gpu.device_memory_bytes" => {
-                let _ = writeln!(&mut out, "declare i64 @{}(i32)", import.symbol);
-            }
-            "gpu.upload_f32" | "gpu.upload_i32" | "gpu.upload_u32" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, {}, i32)",
-                    import.symbol,
-                    llvm_pointer_int_type()
-                );
-            }
-            "gpu.download_f32" | "gpu.download_i32" | "gpu.download_u32" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare {} @{}(i32)",
-                    llvm_pointer_int_type(),
-                    import.symbol
-                );
-            }
-            "gpu.slice" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare {} @{}(i32, i32, i32)",
-                    llvm_pointer_int_type(),
-                    import.symbol
-                );
-            }
-            "gpu.launch0" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, i32, i32, i32, i32)",
-                    import.symbol
-                );
-            }
-            "gpu.launch1" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, i32, i32, i32, i32, {})",
-                    import.symbol,
-                    llvm_pointer_int_type()
-                );
-            }
-            "gpu.launch2" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, i32, i32, i32, i32, {}, {})",
-                    import.symbol,
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type()
-                );
-            }
-            "gpu.launch3" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, i32, i32, i32, i32, {}, {}, {})",
-                    import.symbol,
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type()
-                );
-            }
-            "gpu.launch4" => {
-                let _ = writeln!(
-                    &mut out,
-                    "declare i32 @{}(i32, i32, i32, i32, i32, {}, {}, {}, {})",
-                    import.symbol,
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type(),
-                    llvm_pointer_int_type()
-                );
-            }
-            _ => {
-                let mut params = String::new();
-                for index in 0..import.arity {
-                    if index > 0 {
-                        params.push_str(", ");
-                    }
-                    params.push_str("i32");
-                }
-                let _ = writeln!(&mut out, "declare i32 @{}({})", import.symbol, params);
-            }
-        }
+        let abi = native_runtime_signature(import).map_err(|error| anyhow!(error))?;
+        let params = abi
+            .params
+            .iter()
+            .map(|ty| llvm_runtime_abi_type(*ty))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ret = abi.ret.map(llvm_runtime_abi_type).unwrap_or("void");
+        let _ = writeln!(&mut out, "declare {ret} @{}({params})", import.symbol);
     }
     let used_data_plane_imports = collect_used_native_data_plane_imports(fir);
     for import in &used_data_plane_imports {
@@ -242,6 +150,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
         function_sigs.insert(
             function.name.clone(),
             LlvmFunctionSig {
+                ast_return_type: Some(function.return_type.clone()),
                 params: function
                     .params
                     .iter()
@@ -261,6 +170,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_AGG_NEW.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec!["i32".to_string(), "i32".to_string()],
             ret: Some("i64".to_string()),
             param_names: Vec::new(),
@@ -270,6 +180,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_AGG_SET_I64.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec!["i64".to_string(), "i32".to_string(), "i64".to_string()],
             ret: Some("i32".to_string()),
             param_names: Vec::new(),
@@ -279,6 +190,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_AGG_GET_I64.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec!["i64".to_string(), "i32".to_string()],
             ret: Some("i64".to_string()),
             param_names: Vec::new(),
@@ -288,33 +200,34 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_AGG_TAG.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec!["i64".to_string()],
             ret: Some("i32".to_string()),
             param_names: Vec::new(),
             is_extern_c_import: false,
         },
     );
-    function_sigs.insert(
-        "alloc".to_string(),
-        LlvmFunctionSig {
-            params: vec![llvm_pointer_int_type().to_string()],
-            ret: Some(llvm_pointer_int_type().to_string()),
-            param_names: Vec::new(),
-            is_extern_c_import: false,
-        },
-    );
-    function_sigs.insert(
-        "free".to_string(),
-        LlvmFunctionSig {
-            params: vec![llvm_pointer_int_type().to_string()],
-            ret: None,
-            param_names: Vec::new(),
-            is_extern_c_import: false,
-        },
-    );
+    for import in &used_imports {
+        let abi = native_runtime_signature(import).map_err(|error| anyhow!(error))?;
+        function_sigs.insert(
+            import.callee.to_string(),
+            LlvmFunctionSig {
+                ast_return_type: hir::runtime_call_signature(import.callee).map(|(_, ret)| ret),
+                params: abi
+                    .params
+                    .into_iter()
+                    .map(|ty| llvm_runtime_abi_type(ty).to_string())
+                    .collect(),
+                ret: abi.ret.map(|ty| llvm_runtime_abi_type(ty).to_string()),
+                param_names: Vec::new(),
+                is_extern_c_import: false,
+            },
+        );
+    }
     function_sigs.insert(
         NATIVE_STR_PTR.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec!["i32".to_string()],
             ret: Some(llvm_pointer_int_type().to_string()),
             param_names: Vec::new(),
@@ -324,6 +237,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_VEC_LEN.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec![llvm_pointer_int_type().to_string()],
             ret: Some("i32".to_string()),
             param_names: Vec::new(),
@@ -333,6 +247,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_VEC_GET_I32.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec![llvm_pointer_int_type().to_string(), "i32".to_string()],
             ret: Some("i32".to_string()),
             param_names: Vec::new(),
@@ -342,6 +257,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_VEC_GET_U32.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec![llvm_pointer_int_type().to_string(), "i32".to_string()],
             ret: Some("i32".to_string()),
             param_names: Vec::new(),
@@ -351,6 +267,7 @@ pub(crate) fn lower_llvm_ir_partitioned(
     function_sigs.insert(
         NATIVE_VEC_GET_F32.to_string(),
         LlvmFunctionSig {
+            ast_return_type: None,
             params: vec![llvm_pointer_int_type().to_string(), "i32".to_string()],
             ret: Some("float".to_string()),
             param_names: Vec::new(),
@@ -668,4 +585,14 @@ pub(crate) fn llvm_emit_expr_as(
 ) -> Result<LlvmValue> {
     let value = llvm_emit_expr(expr, ctx, string_literal_ids, task_ref_ids)?;
     llvm_cast_value(ctx, value, target_ty)
+}
+
+fn llvm_runtime_abi_type(ty: NativeAbiType) -> &'static str {
+    match ty {
+        NativeAbiType::I32 => "i32",
+        NativeAbiType::I64 => "i64",
+        NativeAbiType::F32 => "float",
+        NativeAbiType::F64 => "double",
+        NativeAbiType::Pointer => llvm_pointer_int_type(),
+    }
 }

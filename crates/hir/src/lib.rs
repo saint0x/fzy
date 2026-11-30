@@ -526,13 +526,15 @@ pub(crate) use self::ownership::*;
 pub(crate) use self::provenance_and_contracts::*;
 
 pub use self::eval_and_patterns::execute_tests;
-pub use self::generics_intrinsics::{is_runtime_intrinsic, runtime_intrinsic_names};
+pub use self::generics_intrinsics::{
+    is_runtime_intrinsic, runtime_call_signature, runtime_intrinsic_names,
+};
 pub use self::linearity_execution::{
     runtime_handle_contract, runtime_handle_contracts, RuntimeHandleContract,
 };
 pub use self::lower_and_capabilities::lower;
 pub use self::lower_and_capabilities::test_symbol_name;
-pub use self::ownership::count_module_owned_return_transfers;
+pub use self::ownership::{count_module_owned_return_transfers, is_allocation_intrinsic};
 
 #[cfg(test)]
 #[path = "hir/tests.rs"]

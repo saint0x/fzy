@@ -1397,7 +1397,7 @@ pub(crate) fn infer_capabilities(functions: &[TypedFunction]) -> Vec<String> {
                             "proc" | "process" | "syscall" | "std.proc" => {
                                 self.caps.insert("proc".to_string());
                             }
-                            "alloc" | "std.alloc" => {
+                            "mem" | "alloc" | "std.alloc" => {
                                 self.caps.insert("mem".to_string());
                             }
                             "thread" | "task" | "std.thread" => {
@@ -1742,7 +1742,7 @@ pub(crate) fn collect_effect_markers(
                     if callee.starts_with("syscall.") {
                         self.host_syscall_sites += 1;
                     }
-                    if is_alloc_callee(callee) {
+                    if is_allocation_intrinsic(callee) {
                         self.alloc_sites += 1;
                     }
                     if is_free_callee(callee) {

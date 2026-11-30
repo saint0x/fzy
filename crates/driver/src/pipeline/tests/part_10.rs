@@ -471,7 +471,19 @@ fn compile_project_resolves_framework_dependency_shorthand() {
     let lock_text =
         std::fs::read_to_string(root.join("fozzy.lock")).expect("lockfile should be readable");
     assert!(lock_text.contains("\"sourceType\": \"framework\""));
-    assert!(lock_text.contains("\"canonicalPath\": \"../../frameworklib/fzbounds\""));
+    let lock: serde_json::Value = serde_json::from_str(&lock_text).unwrap();
+    let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frameworklib/fzbounds")
+        .canonicalize()
+        .unwrap();
+    let dependency = lock["graph"]["deps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "fzbounds")
+        .unwrap();
+    let relative = dependency["canonicalPath"].as_str().unwrap();
+    assert_eq!(root.join(relative).canonicalize().unwrap(), expected);
 
     let _ = std::fs::remove_dir_all(root);
 }

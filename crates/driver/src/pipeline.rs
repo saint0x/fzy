@@ -61,8 +61,8 @@ use self::gpu_backend::{
     fir_module_uses_gpu, gpu_backend_execution_diagnostics, module_uses_gpu, resolve_gpu_backend,
 };
 use self::gpu_kernel_source::{gpu_kernel_descriptor_strings, gpu_kernel_launch_descriptors};
-pub(crate) use self::graph::embedded_core_stdlib_module_source;
 use self::graph::*;
+pub(crate) use self::graph::{embedded_core_stdlib_module_source, embedded_core_stdlib_modules};
 use self::linker_support::{
     apply_extra_linker_args, apply_manifest_link_args, apply_pgo_flags,
     apply_profile_optimization_flags, apply_target_link_flags, archiver_candidates,
@@ -91,7 +91,8 @@ use self::native_runtime_support::{
 };
 use self::native_runtime_tables::{
     native_data_plane_import_for_callee, native_runtime_contracts,
-    native_runtime_import_for_callee, NativeRuntimeImport, NATIVE_DATA_PLANE_IMPORTS,
+    native_runtime_import_for_callee, native_runtime_signature, NativeAbiType, NativeRuntimeImport,
+    NATIVE_DATA_PLANE_IMPORTS,
 };
 use self::reports::*;
 pub(crate) use self::snapshot::prepare_build_snapshot;
@@ -117,6 +118,7 @@ struct ClifValue {
 
 #[derive(Clone)]
 struct ClifFunctionSignature {
+    ast_return_type: Option<ast::Type>,
     params: Vec<ClifType>,
     ret: Option<ClifType>,
     sret: Option<ClifArrayAbi>,
@@ -206,6 +208,7 @@ where
         function_signatures.insert(
             function.name.clone(),
             ClifFunctionSignature {
+                ast_return_type: Some(function.return_type.clone()),
                 params: param_tys,
                 ret: ret_ty,
                 sret,
@@ -255,6 +258,9 @@ mod flow;
 mod native_emit;
 #[path = "pipeline/native_lowering.rs"]
 mod native_lowering;
+mod native_target;
+pub(crate) use self::native_target::native_target_profile_report;
+use self::native_target::*;
 #[path = "pipeline/reports.rs"]
 mod reports;
 #[path = "pipeline/snapshot.rs"]

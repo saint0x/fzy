@@ -387,9 +387,10 @@ pub(crate) fn llvm_emit_complex_expr(
                 .map(|value| value.as_str())
                 .unwrap_or(symbol);
             let symbol = native_mangle_symbol(symbol);
-            let return_ty = signature
-                .and_then(|sig| sig.ret)
-                .unwrap_or_else(|| "i32".to_string());
+            let return_ty = match signature {
+                Some(sig) => sig.ret.unwrap_or_else(|| "void".to_string()),
+                None => "i32".to_string(),
+            };
             if return_ty == "void" {
                 ctx.code
                     .push_str(&format!("  call void @{symbol}({args})\n"));

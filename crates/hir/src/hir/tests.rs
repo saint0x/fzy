@@ -4532,3 +4532,39 @@ mod tests {
             }));
     }
 }
+
+#[test]
+fn test_watchdog_charges_empty_loop_iterations_and_continues_suite() {
+    use crate::{execute_tests, TestDescriptor, TestMode, TestRunnerConfig, TestStatus};
+    for body in [
+        "loop {}",
+        "for ;; {}",
+        "for i in 0..1000 {}",
+        "while true {}",
+    ] {
+        let source = format!("test \"spin\" {{ {body} }}\ntest \"next\" {{}}\n");
+        let module = parser::parse(&source, "watchdog").expect("parse");
+        let typed = crate::lower(&module);
+        let descriptors = ["spin", "next"].map(|name| TestDescriptor {
+            id: name.to_string(),
+            name: name.to_string(),
+            function: crate::test_symbol_name(name),
+            mode: TestMode::Deterministic,
+            module: None,
+            required_capabilities: vec![],
+        });
+        let suite = execute_tests(
+            &typed.typed_functions,
+            &descriptors,
+            &TestRunnerConfig { max_steps: 20 },
+        );
+        assert_eq!(
+            suite.runs[0].status,
+            TestStatus::TimedOut,
+            "{body}: {:?}",
+            suite.runs
+        );
+        assert_eq!(suite.runs[0].steps, 21);
+        assert_eq!(suite.runs[1].status, TestStatus::Passed);
+    }
+}

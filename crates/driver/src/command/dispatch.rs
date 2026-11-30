@@ -751,6 +751,7 @@ pub fn run(command: Command, format: Format) -> Result<String> {
             let output = serde_json::json!({
                 "os": output.os,
                 "arch": output.arch,
+                "nativeTarget": native_target_profile_report(),
                 "fz": output.fz,
                 "capabilities": output.capabilities,
                 "install": output.install,
