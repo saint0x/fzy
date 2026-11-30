@@ -156,11 +156,11 @@ static int32_t fz_native_spawn_impl(int32_t task_ref, int32_t context_id, int32_
 
   pthread_once(&fz_spawn_atexit_once, fz_spawn_register_atexit);
   pthread_mutex_lock(&fz_spawn_lock);
-  if (fz_spawn_active_count >= fz_spawn_max_active) {
+  if (fz_spawn_active_count >= fz_spawn_max_active || fz_next_spawn_handle == INT32_MAX) {
     pthread_mutex_unlock(&fz_spawn_lock);
     return -1;
   }
-  if (group_id > 0 && fz_task_group_by_id_locked(group_id) == NULL) {
+  if (group_id > 0 && (fz_task_group_by_id_locked(group_id) == NULL || fz_task_group_by_id_locked(group_id)->terminating)) {
     pthread_mutex_unlock(&fz_spawn_lock);
     return -1;
   }
@@ -183,54 +183,24 @@ static int32_t fz_native_spawn_impl(int32_t task_ref, int32_t context_id, int32_
   }
   fz_spawn_active_count++;
   int32_t handle = state->handle;
-  pthread_mutex_unlock(&fz_spawn_lock);
-
+  // Publish the task and its pthread atomically. Group cancellation must never
+  // observe a reserved slot with an uninitialized pthread_t.
   fz_spawn_ctx* ctx = (fz_spawn_ctx*)malloc(sizeof(fz_spawn_ctx));
-  if (ctx == NULL) {
-    pthread_mutex_lock(&fz_spawn_lock);
-    state = fz_spawn_state_by_handle_locked(handle);
-    if (state != NULL) {
-      if (state->group_id > 0) {
-        fz_task_group_state* group = fz_task_group_by_id_locked(state->group_id);
-        if (group != NULL && group->active_count > 0) {
-          group->active_count--;
-        }
-      }
-      memset(state, 0, sizeof(*state));
-    }
-    if (fz_spawn_active_count > 0) {
-      fz_spawn_active_count--;
-    }
-    pthread_mutex_unlock(&fz_spawn_lock);
-    return -1;
+  int create_error = ENOMEM;
+  if (ctx != NULL) {
+    ctx->handle = handle;
+    create_error = pthread_create(&state->thread, NULL, fz_spawn_thread_main, ctx);
   }
-  ctx->handle = handle;
-
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, fz_spawn_thread_main, ctx) != 0) {
+  if (create_error != 0) {
     free(ctx);
-    pthread_mutex_lock(&fz_spawn_lock);
-    state = fz_spawn_state_by_handle_locked(handle);
-    if (state != NULL) {
-      if (state->group_id > 0) {
-        fz_task_group_state* group = fz_task_group_by_id_locked(state->group_id);
-        if (group != NULL && group->active_count > 0) {
-          group->active_count--;
-        }
-      }
-      memset(state, 0, sizeof(*state));
+    if (group_id > 0) {
+      fz_task_group_state* group = fz_task_group_by_id_locked(group_id);
+      if (group != NULL && group->active_count > 0) group->active_count--;
     }
-    if (fz_spawn_active_count > 0) {
-      fz_spawn_active_count--;
-    }
+    memset(state, 0, sizeof(*state));
+    fz_spawn_active_count--;
     pthread_mutex_unlock(&fz_spawn_lock);
     return -1;
-  }
-
-  pthread_mutex_lock(&fz_spawn_lock);
-  state = fz_spawn_state_by_handle_locked(handle);
-  if (state != NULL) {
-    state->thread = thread;
   }
   pthread_mutex_unlock(&fz_spawn_lock);
   return handle;

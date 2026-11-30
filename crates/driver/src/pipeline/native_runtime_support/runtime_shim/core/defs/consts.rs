@@ -274,6 +274,7 @@ typedef struct {
   int in_use;
   int32_t id;
   int32_t active_count;
+  int terminating;
 } fz_task_group_state;
 
 static fz_spawn_state fz_spawn_states[FZ_MAX_SPAWN_THREADS];

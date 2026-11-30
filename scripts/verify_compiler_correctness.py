@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKS = [
     ("driver", "lsp::"),
     ("driver", "manual_memory"),
+    ("driver", "cross_backend_native_workers_overlap_at_a_host_barrier"),
+    ("driver", "native_task_runtime_reclaims_workers_and_serializes_group_cancellation"),
     ("driver", "every_runtime_import_has_one_typed_native_abi"),
     ("driver", "linux_and_macos_adapters_share_the_simd_memory_contract"),
     ("driver", "host_backed_bytes_runtime_reads_slices_decodes_and_rewrites_binary_payloads"),

@@ -613,3 +613,7 @@ let route_base = path.basename(route_file)
 - complete replacement for external observability backends
 - platform-specific process supervisor orchestration
 - multi-tenant secret management service
+
+### Native task lifecycle
+
+Native `spawn` starts an OS pthread and publishes the thread handle with its task state under one lock. `join` returns the worker's i32 result and reclaims the joinable thread and task slot. `detach` releases OS join resources even when the worker has already finished. Group termination prevents new members; joining a group waits for all members and preserves the first nonzero worker result, including negative results. Terminal operations claim ownership so another join/cancel cannot reclaim the same task concurrently. Cancellation remains cooperative: it marks cancellation and waits for the worker; it does not forcibly interrupt arbitrary native code. The deterministic HIR test runtime models task completion synchronously and does not establish native parallel execution.

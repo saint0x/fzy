@@ -38,7 +38,7 @@ Finish a complete executable soundness audit across ownership transfer, aliases,
 
 ### Parallel execution
 
-Native spawn currently uses `pthread_create` and join uses `pthread_join`; actual host threads already exist. The HIR test interpreter executes spawned functions synchronously. Qualify native CPU overlap, data-race prevention, runtime store synchronization, cancellation, and native-versus-deterministic-test contracts before describing this objective as complete.
+Native workers use pthreads; a host barrier now verifies that two compiled FZY workers execute on distinct worker threads through both backends. Task creation publishes its pthread atomically with the task slot. Finished detach releases pthread resources before reuse; joins/cancellation claim terminal ownership. Group joins collect all members even when a worker returns a negative result, and group termination rejects new spawns. A native stress regression races group cancellation with a producer and checks every slot is reclaimed. The HIR test interpreter still executes spawned functions synchronously. Full runtime-store synchronization, data-race prevention, cancellation/async suspension, and native-versus-deterministic-test contracts remain under audit.
 
 ### Capabilities, SSE, and tooling
 
@@ -67,3 +67,11 @@ The rebuilt compiler is in `target/aarch64-apple-darwin/debug/fz`. The installed
 ## Linux LLVM compiler adapter
 
 Native LLVM compilation probes actual opaque-pointer IR support and enables legacy opaque-pointer mode for Clang 14. This avoids treating GCC as an LLVM compiler and preserves every compiler attempt's diagnostic. The same adapter configures executable, library-object, and incremental-object emission. Linux ARM64 SIMD (8 tests), manual memory (4 tests), and the canonical runtime ABI check passed. The macOS host regression run passed and its trace `/tmp/fzy-linux-adapter-host.fozzy` passed strict verification, replay, and CI (run `5e341c82-3a7b-40ac-bdef-675bb14e1e08`).
+
+## Portability qualification
+
+Linux ARM64 (Debian Bookworm, Rust 1.92.0, Clang 14) passed all eight native SIMD regressions, all four manual-memory checks, the canonical ABI check, and the full focused compiler regression runner. GitHub Actions run `46519174444` passed the focused runner on Linux x86_64 and Linux ARM64. Other matrix cells are still running/queued; this is not yet a four-platform green claim.
+
+## Native task lifecycle validation
+
+The workspace passed 1,207 tests with 0 failures. The final focused regression additionally exercises 512 finished-thread detaches, negative worker results, an injected pthread join failure followed by successful retry, and 128 concurrent producer/group-cancellation rounds with no live task slots left over. It passed on macOS ARM64 and Linux ARM64; the two-backend host barrier passed on both operating systems. Linux also passed all 29 task-filter checks. The strict deterministic five-run doctor and scenario test passed; deterministic and actual host-backed traces passed strict integrity verification, replay, and CI. Host trace: `/tmp/fzy-task-host.fozzy`; run `dd599673-207d-4d65-b3e5-0bb96db7e8d3`.

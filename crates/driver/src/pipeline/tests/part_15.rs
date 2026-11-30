@@ -1041,3 +1041,145 @@ fn manual_memory_apis_preserve_leak_and_freeze_diagnostics() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_native_workers_overlap_at_a_host_barrier() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-parallel-overlap-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("lib.fzy");
+    std::fs::write(
+        &path,
+        r#"
+use core.thread;
+ext c fn rendezvous() -> i32;
+fn worker() -> i32 { return rendezvous() }
+#[ffi_panic(abort)]
+pubext c fn probe() -> i32 {
+    let first = spawn(worker)
+    let second = spawn(worker)
+    let a = join(first)
+    let b = join(second)
+    return a + b
+}
+"#,
+    )
+    .unwrap();
+    let host = r#"
+#include <stdint.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+int32_t probe(void);
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static int arrived = 0;
+static pthread_t workers[2];
+int32_t rendezvous(void) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 10;
+    pthread_mutex_lock(&lock);
+    int index = arrived++;
+    if (index >= 2) { pthread_mutex_unlock(&lock); return -100; }
+    workers[index] = pthread_self();
+    pthread_cond_broadcast(&ready);
+    while (arrived < 2) {
+        if (pthread_cond_timedwait(&ready, &lock, &deadline)) {
+            pthread_mutex_unlock(&lock);
+            return -100;
+        }
+    }
+    int valid = !pthread_equal(workers[0], workers[1]);
+    pthread_mutex_unlock(&lock);
+    return valid ? 21 : -100;
+}
+int main(void) {
+    alarm(30);
+    return probe() == 42 && !pthread_equal(workers[0], pthread_self()) && !pthread_equal(workers[1], pthread_self()) ? 0 : 1;
+}
+"#;
+    for backend in ["cranelift", "llvm"] {
+        let compiled =
+            compile_library_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        compile_and_run_c_host(host, compiled.static_lib.as_deref().unwrap(), &root);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_task_runtime_reclaims_workers_and_serializes_group_cancellation() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-task-detach-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let shim =
+        render_native_runtime_shim(&[], &["worker".into(), "negative_worker".into()], &[], &[]);
+    let source = format!(
+        r#"
+#include <pthread.h>
+static int detach_calls = 0;
+static int tracked_detach(pthread_t thread) {{
+    detach_calls++;
+    return pthread_detach(thread);
+}}
+#include <errno.h>
+static int inject_join_error = 0;
+static int tracked_join(pthread_t thread, void** result) {{
+    if (inject_join_error) {{ inject_join_error = 0; return EINVAL; }}
+    return pthread_join(thread, result);
+}}
+#define pthread_detach tracked_detach
+#define pthread_join tracked_join
+{shim}
+int32_t worker(void) {{ return 42; }}
+int32_t negative_worker(void) {{ return -3; }}
+#include <stdatomic.h>
+static atomic_int producer_ready;
+static void* produce(void* value) {{
+    int group = (int)(intptr_t)value;
+    atomic_store(&producer_ready, 1);
+    for (int i = 0; i < 32; i++) if (fz_native_task_group_spawn(group, 1) < 1) break;
+    return NULL;
+}}
+int main(void) {{
+    alarm(30);
+    for (int i = 0; i < 512; i++) {{
+        int handle = fz_native_spawn(1);
+        if (handle < 1) return 1;
+        while (fz_native_task_result(handle) == -2) usleep(100);
+        if (fz_native_task_result(handle) != 42) return 2;
+        if (fz_native_detach(handle) != 0) return 3;
+        if (fz_native_task_result(handle) != -1) return 4;
+    }}
+    return detach_calls == 512 && fz_spawn_active_count == 0 ? 0 : 5;
+}}
+"#
+    );
+    let c_path = root.join("host.c");
+    let binary = root.join("host");
+    std::fs::write(&c_path, source).unwrap();
+    let output = std::process::Command::new("cc")
+        .arg(&c_path)
+        .args(["-pthread", "-lm", "-ldl", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(run_native_exit(&binary), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
