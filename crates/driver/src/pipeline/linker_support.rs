@@ -189,3 +189,59 @@ pub(super) fn unsafe_scope_policy(
         manifest.unsafe_policy.allow_unsafe_in.clone(),
     )
 }
+
+// LLVM IR uses opaque pointers. Probe the compiler rather than infer support
+// from its executable name: `cc` may be Clang on macOS and GCC on Linux.
+pub(super) fn configure_llvm_ir_compiler(cmd: &mut Command, tool: &str) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::sync::{Mutex, OnceLock};
+    type Probe = std::result::Result<Vec<&'static str>, String>;
+    static CACHE: OnceLock<Mutex<HashMap<(String, std::ffi::OsString), Probe>>> = OnceLock::new();
+    let key = (
+        tool.to_string(),
+        std::env::var_os("PATH").unwrap_or_default(),
+    );
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| anyhow!("LLVM compiler probe cache is poisoned"))?;
+    let result = cache.entry(key).or_insert_with(|| {
+        let mut errors = Vec::new();
+        for flags in [vec![], vec!["-mllvm", "-opaque-pointers"]] {
+            let mut probe = Command::new(tool);
+            probe
+                .args(&flags)
+                .args(["-x", "ir", "-c", "-", "-o", "/dev/null"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            let mut child = match probe.spawn() {
+                Ok(child) => child,
+                Err(error) => return Err(format!("{tool} unavailable: {error}")),
+            };
+            let input = b"define i32 @fz_opaque_pointer_probe(ptr %p) { ret i32 0 }\n";
+            let written = child
+                .stdin
+                .take()
+                .expect("piped compiler stdin")
+                .write_all(input);
+            match child.wait_with_output() {
+                Ok(output) if output.status.success() && written.is_ok() => return Ok(flags),
+                Ok(output) => errors.push(String::from_utf8_lossy(&output.stderr).into_owned()),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        Err(format!(
+            "{tool} cannot compile opaque-pointer LLVM IR: {}",
+            errors.join("\n")
+        ))
+    });
+    match result {
+        Ok(flags) => {
+            cmd.args(flags);
+            Ok(())
+        }
+        Err(error) => Err(anyhow!(error.clone())),
+    }
+}

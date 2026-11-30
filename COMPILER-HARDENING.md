@@ -53,7 +53,7 @@ No complete-language safety or production-readiness claim is made by this change
 ## Validation of this batch
 
 - Initial control-flow/storage batch: `cargo test --workspace` passed 1,194 tests.
-- Integrated core imports, runtime ABI, allocation, SIMD, and LSP batch: `cargo test --workspace` passed 1,205 tests, 0 failed, 0 ignored. Linux ARM64 native qualification is in progress.
+- Integrated core imports, runtime ABI, allocation, SIMD, and LSP batch: `cargo test --workspace` passed 1,205 tests, 0 failed, 0 ignored. Linux ARM64 native execution passed all eight SIMD regressions and all four manual-memory regressions with Clang 14. Broader portability qualification continues.
 - Native portability CI runs the focused shared-semantics/ABI checks on Linux ARM64/x86_64 and macOS ARM64/x86_64 using Rust 1.92.0.
 - `cargo fmt --all -- --check` and `git diff --check`: passed.
 - Rebuilt CLI reproducer: `return match` that previously returned 0 now returns the expected 41.
@@ -63,3 +63,7 @@ No complete-language safety or production-readiness claim is made by this change
 - Fozzy distributed `explore` does not accept this steps scenario; it is not reported as distributed schedule coverage.
 
 The rebuilt compiler is in `target/aarch64-apple-darwin/debug/fz`. The installed compiler in `~/.local/bin` has not been replaced.
+
+## Linux LLVM compiler adapter
+
+Native LLVM compilation probes actual opaque-pointer IR support and enables legacy opaque-pointer mode for Clang 14. This avoids treating GCC as an LLVM compiler and preserves every compiler attempt's diagnostic. The same adapter configures executable, library-object, and incremental-object emission. Linux ARM64 SIMD (8 tests), manual memory (4 tests), and the canonical runtime ABI check passed. The macOS host regression run passed and its trace `/tmp/fzy-linux-adapter-host.fozzy` passed strict verification, replay, and CI (run `5e341c82-3a7b-40ac-bdef-675bb14e1e08`).

@@ -56,9 +56,13 @@ pub(super) fn emit_native_libraries_llvm(
     let candidates = linker_candidates();
     let mut obj_compiled = false;
     let mut shim_compiled = false;
-    let mut last_error = None;
+    let mut errors = Vec::new();
     for tool in &candidates {
         let mut obj_cmd = Command::new(tool);
+        if let Err(error) = configure_llvm_ir_compiler(&mut obj_cmd, tool) {
+            errors.push(error.to_string());
+            continue;
+        }
         obj_cmd
             .arg("-x")
             .arg("ir")
@@ -75,7 +79,7 @@ pub(super) fn emit_native_libraries_llvm(
                 obj_compiled = true;
             }
             Ok(output) => {
-                last_error = Some(format!(
+                errors.push(format!(
                     "{} failed compiling llvm object: {}",
                     tool,
                     String::from_utf8_lossy(&output.stderr)
@@ -83,7 +87,7 @@ pub(super) fn emit_native_libraries_llvm(
                 continue;
             }
             Err(err) => {
-                last_error = Some(format!("{tool} unavailable: {err}"));
+                errors.push(format!("{tool} unavailable: {err}"));
                 continue;
             }
         }
@@ -106,21 +110,21 @@ pub(super) fn emit_native_libraries_llvm(
                 break;
             }
             Ok(output) => {
-                last_error = Some(format!(
+                errors.push(format!(
                     "{} failed compiling runtime shim object: {}",
                     tool,
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
             Err(err) => {
-                last_error = Some(format!("{tool} unavailable: {err}"));
+                errors.push(format!("{tool} unavailable: {err}"));
             }
         }
     }
     if !obj_compiled || !shim_compiled {
         return Err(anyhow!(
             "failed compiling ffi library objects: {}",
-            last_error.unwrap_or_else(|| "unknown compiler error".to_string())
+            errors.join("\n")
         ));
     }
 
@@ -159,9 +163,13 @@ pub(super) fn emit_incremental_module_object_llvm(
     std::fs::write(&ll_path, llvm_ir)
         .with_context(|| format!("failed writing llvm ir: {}", ll_path.display()))?;
     let candidates = linker_candidates();
-    let mut last_error = None;
+    let mut errors = Vec::new();
     for tool in candidates {
         let mut cmd = Command::new(&tool);
+        if let Err(error) = configure_llvm_ir_compiler(&mut cmd, &tool) {
+            errors.push(error.to_string());
+            continue;
+        }
         cmd.arg("-x")
             .arg("ir")
             .arg(&ll_path)
@@ -175,21 +183,21 @@ pub(super) fn emit_incremental_module_object_llvm(
         match cmd.output() {
             Ok(output) if output.status.success() => return Ok(()),
             Ok(output) => {
-                last_error = Some(format!(
+                errors.push(format!(
                     "{} failed compiling incremental llvm object: {}",
                     tool,
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
             Err(err) => {
-                last_error = Some(format!("{tool} unavailable: {err}"));
+                errors.push(format!("{tool} unavailable: {err}"));
             }
         }
     }
     Err(anyhow!(
         "failed compiling incremental llvm object {}: {}",
         object_path.display(),
-        last_error.unwrap_or_else(|| "unknown compiler error".to_string())
+        errors.join("\n")
     ))
 }
 
@@ -239,9 +247,13 @@ pub(super) fn emit_native_artifact_llvm(
         .with_context(|| format!("failed writing llvm ir: {}", ll_path.display()))?;
 
     let candidates = linker_candidates();
-    let mut last_error = None;
+    let mut errors = Vec::new();
     for tool in candidates {
         let mut cmd = Command::new(&tool);
+        if let Err(error) = configure_llvm_ir_compiler(&mut cmd, &tool) {
+            errors.push(error.to_string());
+            continue;
+        }
         cmd.arg("-x")
             .arg("ir")
             .arg(&ll_path)
@@ -263,20 +275,20 @@ pub(super) fn emit_native_artifact_llvm(
                 return Ok(bin_path);
             }
             Ok(output) => {
-                last_error = Some(format!(
+                errors.push(format!(
                     "{} failed: {}",
                     tool,
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
             Err(err) => {
-                last_error = Some(format!("{tool} unavailable: {err}"));
+                errors.push(format!("{tool} unavailable: {err}"));
             }
         }
     }
 
     Err(anyhow!(
         "failed to compile llvm native artifact: {}",
-        last_error.unwrap_or_else(|| "unknown compiler error".to_string())
+        errors.join("\n")
     ))
 }

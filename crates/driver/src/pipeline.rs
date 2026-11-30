@@ -66,7 +66,8 @@ pub(crate) use self::graph::{embedded_core_stdlib_module_source, embedded_core_s
 use self::linker_support::{
     apply_extra_linker_args, apply_manifest_link_args, apply_pgo_flags,
     apply_profile_optimization_flags, apply_target_link_flags, archiver_candidates,
-    linker_candidates, profile_config, unsafe_contracts_enforced, unsafe_scope_policy,
+    configure_llvm_ir_compiler, linker_candidates, profile_config, unsafe_contracts_enforced,
+    unsafe_scope_policy,
 };
 use self::native_backend_support::{
     backend_capability_diagnostics, declare_native_data_plane_imports,
