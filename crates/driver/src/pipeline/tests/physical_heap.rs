@@ -145,3 +145,100 @@ fn cross_backend_physical_heap_enforces_fzbounds_over_real_runtime_storage() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn native_collection_snapshots_survive_concurrent_table_relocation() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-collection-relocation-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let source = format!(
+        r#"
+#include <pthread.h>
+static int observed_mutex_lock(pthread_mutex_t* mutex);
+#define pthread_mutex_lock observed_mutex_lock
+{shim}
+#undef pthread_mutex_lock
+#include <assert.h>
+static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gate_cond = PTHREAD_COND_INITIALIZER;
+static int waiting_for_map = 0;
+static _Thread_local int observe_map_lock = 0;
+static int observed_mutex_lock(pthread_mutex_t* mutex) {{
+  if (observe_map_lock && mutex == &fz_map_lock) {{
+    observe_map_lock = 0;
+    pthread_mutex_lock(&gate_lock);
+    waiting_for_map = 1;
+    pthread_cond_signal(&gate_cond);
+    pthread_mutex_unlock(&gate_lock);
+  }}
+  return pthread_mutex_lock(mutex);
+}}
+static int32_t map_handle = 0;
+static int32_t keys_handle = 0;
+static void* snapshot(void* ignored) {{
+  (void)ignored;
+  observe_map_lock = 1;
+  keys_handle = fz_runtime_map_keys(map_handle);
+  return NULL;
+}}
+static void* json_writer(void* ignored) {{
+  (void)ignored;
+  int32_t value = fz_intern_slice("123", 3);
+  for (int i = 0; i < 2000; i++) assert(fz_json_value_alloc(value) > 0);
+  return NULL;
+}}
+int main(void) {{
+  alarm(30);
+  map_handle = fz_runtime_map_new();
+  int32_t key = fz_intern_slice("stable-key", 10);
+  int32_t value = fz_intern_slice("stable-value", 12);
+  assert(fz_runtime_map_set(map_handle, key, value) == 0);
+  assert(fz_runtime_list_new() > 0);
+  pthread_mutex_lock(&fz_map_lock);
+  pthread_t worker;
+  assert(pthread_create(&worker, NULL, snapshot, NULL) == 0);
+  pthread_mutex_lock(&gate_lock);
+  while (!waiting_for_map) pthread_cond_wait(&gate_cond, &gate_lock);
+  pthread_mutex_unlock(&gate_lock);
+  // Force another actor to move the table while map.keys waits for its map.
+  int32_t previous_capacity = fz_list_capacity;
+  while (fz_list_capacity == previous_capacity) assert(fz_runtime_list_new() > 0);
+  pthread_mutex_unlock(&fz_map_lock);
+  assert(pthread_join(worker, NULL) == 0);
+  assert(fz_runtime_list_len(keys_handle) == 1);
+  assert(strcmp(fz_lookup_string(fz_runtime_list_get(keys_handle, 0)), "stable-key") == 0);
+  int32_t stable_json = fz_json_value_alloc(value);
+  assert(pthread_create(&worker, NULL, json_writer, NULL) == 0);
+  for (int i = 0; i < 10000; i++) {{
+    assert(fz_json_value_get_id(stable_json) == value);
+    assert(fz_json_value_get_id(-1) == 0);
+    assert(fz_json_value_get_id(INT32_MAX) == 0);
+  }}
+  assert(pthread_join(worker, NULL) == 0);
+  return 0;
+}}
+"#,
+        shim = render_native_runtime_shim(&[], &[], &[], &[])
+    );
+    let input = root.join("snapshot.c");
+    let binary = root.join("snapshot");
+    std::fs::write(&input, source).unwrap();
+    let compiled = Command::new("cc")
+        .arg(&input)
+        .args(["-O2", "-pthread", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert_eq!(run_native_exit(&binary), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}

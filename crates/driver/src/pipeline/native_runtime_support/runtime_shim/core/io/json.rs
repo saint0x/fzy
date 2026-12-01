@@ -136,10 +136,11 @@ static int32_t fz_json_value_alloc(int32_t value_id) {
 }
 
 static int32_t fz_json_value_get_id(int32_t handle) {
+  pthread_mutex_lock(&fz_json_lock);
   if (handle <= 0 || handle > fz_json_value_capacity || fz_json_values == NULL) {
+    pthread_mutex_unlock(&fz_json_lock);
     return 0;
   }
-  pthread_mutex_lock(&fz_json_lock);
   fz_json_value_state* slot = &fz_json_values[handle - 1];
   int32_t value_id = slot->in_use ? slot->value_id : 0;
   pthread_mutex_unlock(&fz_json_lock);

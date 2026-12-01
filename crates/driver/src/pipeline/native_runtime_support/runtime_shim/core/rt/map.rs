@@ -102,13 +102,8 @@ static int32_t fz_runtime_map_delete(int32_t handle, int32_t key_id) {
 }
 
 static int32_t fz_runtime_map_keys(int32_t handle) {
-  pthread_mutex_lock(&fz_list_lock);
-  int32_t list_handle = fz_list_alloc();
-  fz_list_state* list = fz_list_get(list_handle);
-  pthread_mutex_unlock(&fz_list_lock);
-  if (list == NULL) {
-    return -1;
-  }
+  // Acquire the map before creating its result. Table pointers remain valid
+  // only while the corresponding lock is held; list allocation can relocate it.
   pthread_mutex_lock(&fz_map_lock);
   fz_map_state* map = fz_map_get(handle);
   if (map == NULL) {
@@ -116,6 +111,13 @@ static int32_t fz_runtime_map_keys(int32_t handle) {
     return -1;
   }
   pthread_mutex_lock(&fz_list_lock);
+  int32_t list_handle = fz_list_alloc();
+  fz_list_state* list = fz_list_get(list_handle);
+  if (list == NULL) {
+    pthread_mutex_unlock(&fz_list_lock);
+    pthread_mutex_unlock(&fz_map_lock);
+    return -1;
+  }
   for (int i = 0; i < map->count; i++) {
     (void)fz_list_push_cstr(list, map->keys[i] == NULL ? "" : map->keys[i]);
   }
