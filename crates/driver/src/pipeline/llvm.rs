@@ -27,9 +27,6 @@ pub(super) struct LlvmArrayBinding {
     pub(super) storage: String,
     pub(super) len: usize,
     pub(super) element_ty: String,
-    pub(super) element_bits: u16,
-    pub(super) element_align: u8,
-    pub(super) element_stride: u8,
 }
 
 #[derive(Clone)]
@@ -61,7 +58,6 @@ pub(super) struct LlvmFuncCtx {
     pub(super) const_strings: HashMap<String, String>,
     pub(super) direct_values: HashMap<String, LlvmValue>,
     pub(super) aggregate_bindings: HashMap<String, LlvmAggregateBinding>,
-    pub(super) wrapped_indices: HashMap<String, HashSet<usize>>,
     pub(super) extern_link_symbols: HashMap<String, String>,
     pub(super) closures: HashMap<String, LlvmClosureBinding>,
     pub(super) function_sigs: HashMap<String, LlvmFunctionSig>,
@@ -90,7 +86,6 @@ impl LlvmFuncCtx {
         enum_defs: HashMap<String, ast::Enum>,
         gpu_kernel_launch_descriptors: HashMap<String, GpuKernelLaunchDescriptor>,
         function_return_ty: String,
-        wrapped_indices: HashMap<String, HashSet<usize>>,
         extern_link_symbols: HashMap<String, String>,
         function_sigs: HashMap<String, LlvmFunctionSig>,
     ) -> Self {
@@ -103,7 +98,6 @@ impl LlvmFuncCtx {
             const_strings: HashMap::new(),
             direct_values: HashMap::new(),
             aggregate_bindings: HashMap::new(),
-            wrapped_indices,
             extern_link_symbols,
             closures: HashMap::new(),
             function_sigs,

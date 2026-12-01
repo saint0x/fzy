@@ -78,29 +78,9 @@ pub(crate) fn llvm_emit_complex_expr(
             })
         })()),
         ast::Expr::Index { base, index } => Some((|| {
-            let index_value = if let Some((base_name, offset)) =
-                canonicalize_array_index_window(index)
-            {
-                if let Some(slot) = ctx.slots.get(&base_name).cloned() {
-                    let base_loaded = ctx.value();
-                    ctx.code
-                        .push_str(&format!("  {base_loaded} = load i32, ptr {slot}\n"));
-                    if offset == 0 {
-                        base_loaded
-                    } else {
-                        let adjusted = ctx.value();
-                        let op = if offset >= 0 { "add" } else { "sub" };
-                        let rhs = offset.unsigned_abs();
-                        ctx.code
-                            .push_str(&format!("  {adjusted} = {op} i32 {base_loaded}, {rhs}\n"));
-                        adjusted
-                    }
-                } else {
-                    llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i32")?.value
-                }
-            } else {
-                llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i32")?.value
-            };
+            let wide_index =
+                llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i64")?;
+            let index_value = llvm_cast_value(ctx, wide_index.clone(), "i32")?.value;
             if let Some(kind) = llvm_vec_element_type(base, ctx) {
                 let base_handle = llvm_emit_expr_as(
                     base,
@@ -128,7 +108,7 @@ pub(crate) fn llvm_emit_complex_expr(
             }
             if let ast::Expr::Ident(name) = base.as_ref() {
                 if let Some(binding) = ctx.array_slots.get(name).cloned() {
-                    return llvm_emit_array_index_from_binding(binding, index, &index_value, ctx);
+                    return llvm_emit_array_index_from_binding(binding, &wide_index.value, ctx);
                 }
             }
             if let Some(element_ty) = llvm_ptr_element_type(base, ctx) {
@@ -180,7 +160,7 @@ pub(crate) fn llvm_emit_complex_expr(
                     "  store {} {}, ptr {}\n",
                     base_value.ty, base_value.value, binding.storage
                 ));
-                return llvm_emit_array_index_from_binding(binding, index, &index_value, ctx);
+                return llvm_emit_array_index_from_binding(binding, &wide_index.value, ctx);
             }
             Ok(base_value)
         })()),

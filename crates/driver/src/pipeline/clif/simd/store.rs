@@ -11,7 +11,7 @@ pub(crate) fn clif_materialize_simd_store_binding(
 ) -> Result<()> {
     let vector = clif_emit_expr(builder, ctx, value_expr, locals, next_var)?;
     let lanes = clif_emit_simd_lanes(builder, vector, kind)?;
-    let (element_ty, element_bits, element_align, element_stride): (ClifType, u16, u8, u8) =
+    let (element_ty, _element_bits, element_align, element_stride): (ClifType, u16, u8, u8) =
         match kind {
             "i32x4" | "u32x4" | "f32x4" => {
                 (clif_simd_lane_type(kind).unwrap_or(types::I32), 32, 4, 4)
@@ -51,8 +51,6 @@ pub(crate) fn clif_materialize_simd_store_binding(
             stack_slot,
             len: 4,
             element_ty,
-            element_bits,
-            element_align,
             element_stride,
         },
     );

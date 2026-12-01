@@ -143,15 +143,10 @@ pub(crate) fn llvm_array_binding_from_type(slot: &str, ty: &ast::Type) -> Option
         return None;
     };
     let element_ty = llvm_ir_type_for_ast_type(elem);
-    let (element_bits, element_align, element_stride) =
-        llvm_array_layout_for_element_ty(&element_ty);
     Some(LlvmArrayBinding {
         storage: slot.to_string(),
         len: *len,
         element_ty,
-        element_bits,
-        element_align,
-        element_stride,
     })
 }
 
@@ -165,15 +160,10 @@ pub(crate) fn llvm_parse_array_ir_type(ty: &str) -> Option<(usize, String)> {
 
 pub(crate) fn llvm_array_binding_from_ir_type(slot: &str, ty: &str) -> Option<LlvmArrayBinding> {
     let (len, element_ty) = llvm_parse_array_ir_type(ty)?;
-    let (element_bits, element_align, element_stride) =
-        llvm_array_layout_for_element_ty(&element_ty);
     Some(LlvmArrayBinding {
         storage: slot.to_string(),
         len,
         element_ty,
-        element_bits,
-        element_align,
-        element_stride,
     })
 }
 
@@ -213,104 +203,24 @@ pub(crate) fn llvm_emit_array_literal_value(
     })
 }
 
+pub(crate) fn llvm_check_array_index(ctx: &mut LlvmFuncCtx, index: &str, len: usize) {
+    let valid = ctx.value();
+    let ok = ctx.label("array.index.ok");
+    let trap = ctx.label("array.index.trap");
+    ctx.code.push_str(&format!("  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label %{ok}, label %{trap}\n{trap}:\n  call void @llvm.trap()\n  unreachable\n{ok}:\n"));
+}
+
 pub(crate) fn llvm_emit_array_index_from_binding(
     binding: LlvmArrayBinding,
-    index: &ast::Expr,
     index_value: &str,
     ctx: &mut LlvmFuncCtx,
 ) -> Result<LlvmValue> {
-    if binding.len == 0 {
-        return Ok(LlvmValue {
-            value: llvm_zero_literal(&binding.element_ty, 0),
-            ty: binding.element_ty,
-        });
-    }
-    if let ast::Expr::Ident(index_name) = index {
-        if ctx
-            .wrapped_indices
-            .get(index_name)
-            .map(|limits| limits.contains(&binding.len))
-            .unwrap_or(false)
-        {
-            let idx64 = ctx.value();
-            let elem_ptr = ctx.value();
-            let loaded = ctx.value();
-            ctx.code
-                .push_str(&format!("  {idx64} = sext i32 {index_value} to i64\n"));
-            ctx.code.push_str(&format!(
-                "  {elem_ptr} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 {idx64}\n",
-                binding.len, binding.element_ty, binding.storage
-            ));
-            ctx.code.push_str(&format!(
-                "  {loaded} = load {}, ptr {elem_ptr}\n",
-                binding.element_ty
-            ));
-            return Ok(LlvmValue {
-                value: loaded,
-                ty: binding.element_ty,
-            });
-        }
-    }
-    if let Some(const_idx) = eval_const_i32_expr(index, &ctx.const_strings) {
-        if const_idx >= 0 && (const_idx as usize) < binding.len {
-            let elem_ptr = ctx.value();
-            let loaded = ctx.value();
-            ctx.code.push_str(&format!(
-                "  {elem_ptr} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 {}\n",
-                binding.len, binding.element_ty, binding.storage, const_idx
-            ));
-            ctx.code.push_str(&format!(
-                "  {loaded} = load {}, ptr {elem_ptr}\n",
-                binding.element_ty
-            ));
-            return Ok(LlvmValue {
-                value: loaded,
-                ty: binding.element_ty,
-            });
-        }
-    }
-    let in_label = ctx.label("idx.in");
-    let out_label = ctx.label("idx.oob");
-    let merge_label = ctx.label("idx.merge");
-    let ok = ctx.value();
-    ctx.code.push_str(&format!(
-        "  {ok} = icmp ult i32 {index_value}, {}\n",
-        binding.len
-    ));
-    ctx.code.push_str(&format!(
-        "  br i1 {ok}, label %{in_label}, label %{out_label}\n"
-    ));
-    ctx.code.push_str(&format!("{in_label}:\n"));
-    let idx64 = ctx.value();
-    let elem_ptr = ctx.value();
+    llvm_check_array_index(ctx, index_value, binding.len);
+    let ptr = ctx.value();
     let loaded = ctx.value();
-    ctx.code
-        .push_str(&format!("  {idx64} = sext i32 {index_value} to i64\n"));
-    ctx.code.push_str(&format!(
-        "  {elem_ptr} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 {idx64}\n",
-        binding.len, binding.element_ty, binding.storage
-    ));
-    ctx.code.push_str(&format!(
-        "  {loaded} = load {}, ptr {elem_ptr}\n",
-        binding.element_ty
-    ));
-    ctx.code.push_str(&format!("  br label %{merge_label}\n"));
-    ctx.code.push_str(&format!("{out_label}:\n"));
-    ctx.code.push_str(&format!("  br label %{merge_label}\n"));
-    ctx.code.push_str(&format!("{merge_label}:\n"));
-    let selected = ctx.value();
-    ctx.code.push_str(&format!(
-        "  {selected} = phi {} [ {loaded}, %{in_label} ], [ {}, %{out_label} ]\n",
-        binding.element_ty,
-        llvm_zero_literal(&binding.element_ty, 0)
-    ));
-    let _ = (
-        binding.element_bits,
-        binding.element_align,
-        binding.element_stride,
-    );
+    ctx.code.push_str(&format!("  {ptr} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 {index_value}\n  {loaded} = load {}, ptr {ptr}\n", binding.len, binding.element_ty, binding.storage, binding.element_ty));
     Ok(LlvmValue {
-        value: selected,
+        value: loaded,
         ty: binding.element_ty,
     })
 }
@@ -326,7 +236,8 @@ pub(crate) fn llvm_emit_index_assign(
     if let ast::Expr::Ident(name) = base {
         if let Some(binding) = ctx.array_slots.get(name).cloned() {
             let index_value =
-                llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i32")?;
+                llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i64")?;
+            llvm_check_array_index(ctx, &index_value.value, binding.len);
             let stored_value = llvm_emit_expr_as(
                 value,
                 ctx,
@@ -334,12 +245,8 @@ pub(crate) fn llvm_emit_index_assign(
                 task_ref_ids,
                 &binding.element_ty,
             )?;
-            let idx64 = ctx.value();
+            let idx64 = index_value.value;
             let elem_ptr = ctx.value();
-            ctx.code.push_str(&format!(
-                "  {idx64} = sext i32 {} to i64\n",
-                index_value.value
-            ));
             ctx.code.push_str(&format!(
                 "  {elem_ptr} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 {idx64}\n",
                 binding.len, binding.element_ty, binding.storage

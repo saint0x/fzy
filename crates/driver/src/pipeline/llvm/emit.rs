@@ -416,7 +416,6 @@ pub(crate) fn llvm_emit_function(
         .collect::<Vec<_>>()
         .join(", ");
     let return_ty = llvm_ir_type_for_ast_type(&function.return_type);
-    let wrapped_indices = collect_wrapped_index_candidates(&function.body);
     let mut ctx = LlvmFuncCtx::new(
         &function.name,
         globals.clone(),
@@ -427,7 +426,6 @@ pub(crate) fn llvm_emit_function(
         enum_defs.clone(),
         gpu_kernel_launch_descriptors.clone(),
         return_ty.clone(),
-        wrapped_indices,
         extern_link_symbols.clone(),
         function_sigs.clone(),
     );

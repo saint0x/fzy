@@ -127,7 +127,18 @@ pub(crate) fn type_check_stmt(
             ty,
             value,
         } => {
-            let inferred = infer_expr_type(value, scopes, env, state);
+            // Empty arrays have no element expression to infer from. A binding's
+            // explicit array type supplies the element type, while the actual
+            // zero length still participates in the usual mismatch check.
+            let inferred = match (ty, expr_strip_groups(value)) {
+                (Some(Type::Array { elem, .. }), Expr::ArrayLiteral(items)) if items.is_empty() => {
+                    Some(Type::Array {
+                        elem: elem.clone(),
+                        len: 0,
+                    })
+                }
+                _ => infer_expr_type(value, scopes, env, state),
+            };
             let final_ty = match (ty, inferred) {
                 (Some(explicit), Some(actual)) => {
                     if !expr_type_compatible(explicit, &actual, value) {

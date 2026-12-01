@@ -427,6 +427,19 @@ pub(crate) fn clif_emit_array_expr_to_ptr(
     Ok(())
 }
 
+pub(crate) fn clif_check_array_index(
+    builder: &mut FunctionBuilder,
+    index: ClifValue,
+    len: usize,
+) -> Result<()> {
+    let wide = cast_clif_value(builder, index, types::I64)?;
+    let valid = builder
+        .ins()
+        .icmp_imm(IntCC::UnsignedLessThan, wide.value, len as i64);
+    builder.ins().trapz(valid, TrapCode::unwrap_user(1));
+    Ok(())
+}
+
 pub(crate) fn clif_emit_index_assign(
     builder: &mut FunctionBuilder,
     ctx: &mut ClifLoweringCtx<'_>,
@@ -437,9 +450,10 @@ pub(crate) fn clif_emit_index_assign(
     next_var: &mut usize,
 ) -> Result<()> {
     let raw_index = clif_emit_expr(builder, ctx, index, locals, next_var)?;
-    let index_value = cast_clif_value(builder, raw_index, default_int_clif_type())?;
+    let index_value = cast_clif_value(builder, raw_index, types::I64)?;
     if let ast::Expr::Ident(name) = base {
         if let Some(binding) = ctx.array_bindings.get(name).cloned() {
+            clif_check_array_index(builder, index_value, binding.len)?;
             let idx_ptr = if pointer_sized_clif_type() == index_value.ty {
                 index_value.value
             } else {
@@ -463,6 +477,26 @@ pub(crate) fn clif_emit_index_assign(
             let stored = cast_clif_value(builder, raw_value, binding.element_ty)?;
             builder.ins().store(MemFlags::new(), stored.value, addr, 0);
             return Ok(());
+        }
+    }
+    if let ast::Expr::Ident(name) = base {
+        if let Some(ast::Type::Array { elem, len }) = clif_local_type(ctx, name).cloned() {
+            if let Some(binding) = locals.get(name).copied() {
+                clif_check_array_index(builder, index_value, len)?;
+                let element_ty = ast_signature_type_to_clif_type(&elem)
+                    .ok_or_else(|| anyhow!("unsupported array element type"))?;
+                let pointer = builder.use_var(binding.var);
+                let offset = builder
+                    .ins()
+                    .imul_imm(index_value.value, i64::from(element_ty.bytes()));
+                let address = builder.ins().iadd(pointer, offset);
+                let raw = clif_emit_expr(builder, ctx, value, locals, next_var)?;
+                let stored = cast_clif_value(builder, raw, element_ty)?;
+                builder
+                    .ins()
+                    .store(MemFlags::new(), stored.value, address, 0);
+                return Ok(());
+            }
         }
     }
     if let Some(element_ty) = clif_ptr_element_type(base, ctx) {

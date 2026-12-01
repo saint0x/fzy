@@ -37,14 +37,8 @@ pub(crate) fn llvm_emit_linear_stmts(
                         .map(|value| value.ty.clone())
                         .unwrap_or_else(|| "i32".to_string());
                     ctx.declare_alloca(&storage, &format!("[{len} x {element_ty}]"));
-                    for (idx, item) in items.iter().enumerate() {
-                        let item_value = llvm_emit_expr_as(
-                            item,
-                            ctx,
-                            string_literal_ids,
-                            task_ref_ids,
-                            &element_ty,
-                        )?;
+                    for (idx, item) in lowered_items.into_iter().enumerate() {
+                        let item_value = llvm_cast_value(ctx, item, &element_ty)?;
                         let element_ptr = ctx.value();
                         ctx.code.push_str(&format!(
                             "  {element_ptr} = getelementptr inbounds [{len} x {element_ty}], ptr {storage}, i32 0, i64 {idx}\n  store {element_ty} {}, ptr {element_ptr}\n",
@@ -57,9 +51,6 @@ pub(crate) fn llvm_emit_linear_stmts(
                             storage: storage.clone(),
                             len,
                             element_ty: element_ty.clone(),
-                            element_bits: 32,
-                            element_align: 4,
-                            element_stride: 4,
                         },
                     );
                     ctx.slots.insert(name.clone(), storage);
@@ -248,14 +239,8 @@ pub(crate) fn llvm_emit_linear_stmts(
                         .map(|value| value.ty.clone())
                         .unwrap_or_else(|| "i32".to_string());
                     ctx.declare_alloca(&storage, &format!("[{len} x {element_ty}]"));
-                    for (idx, item) in items.iter().enumerate() {
-                        let item_value = llvm_emit_expr_as(
-                            item,
-                            ctx,
-                            string_literal_ids,
-                            task_ref_ids,
-                            &element_ty,
-                        )?;
+                    for (idx, item) in lowered_items.into_iter().enumerate() {
+                        let item_value = llvm_cast_value(ctx, item, &element_ty)?;
                         let element_ptr = ctx.value();
                         ctx.code.push_str(&format!(
                             "  {element_ptr} = getelementptr inbounds [{len} x {element_ty}], ptr {storage}, i32 0, i64 {idx}\n  store {element_ty} {}, ptr {element_ptr}\n",
@@ -268,9 +253,6 @@ pub(crate) fn llvm_emit_linear_stmts(
                             storage: storage.clone(),
                             len,
                             element_ty: element_ty.clone(),
-                            element_bits: 32,
-                            element_align: 4,
-                            element_stride: 4,
                         },
                     );
                     ctx.slots.insert(target.clone(), storage);

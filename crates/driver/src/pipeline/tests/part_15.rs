@@ -1288,3 +1288,84 @@ fn main() -> i32 {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_fixed_array_access_checks_full_width_indices() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-array-bounds-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    let valid = r#"
+static mut TRACE: i32 = 0;
+static mut CALLS: i32 = 0;
+fn mark(value: i32) -> i32 { TRACE = TRACE * 10 + value; return value }
+fn index() -> usize { CALLS = CALLS + 1; return 1 }
+fn read(values: [i32; 2], idx: usize) -> i32 { return values[idx] }
+fn main() -> i32 {
+    let mut values = [mark(1), mark(2)]
+    if TRACE != 12 { return 11 }
+    values = [mark(3), mark(4)]
+    if TRACE != 1234 { return 12 }
+    if values[index()] != 4 || CALLS != 1 { return 13 }
+    values[index()] = 9
+    if values[1] != 9 || CALLS != 2 { return 14 }
+    if read(values, 1) != 9 { return 15 }
+    let mut floats = [1.25, 2.5]
+    floats[1] = 3.75
+    if floats[1] != 3.75 { return 16 }
+    return 42
+}
+"#;
+    let cases = [
+        "let values = [11, 22]; let idx = -1; return values[idx]",
+        "let values = [11, 22]; let idx = 2; return values[idx]",
+        "let values = [11, 22]; let idx: usize = 4294967296; return values[idx]",
+        "let mut values = [11, 22]; let idx = -1; values[idx] = 7; return 0",
+        "let mut values = [11, 22]; let idx = 2; values[idx] = 7; return 0",
+        "let mut values = [11, 22]; let idx: usize = 4294967296; values[idx] = 7; return 0",
+        "let values: [i32; 0] = []; return values[0]",
+        "let values = [11, 22]; return read(values, 2)",
+        "let values = [11, 22]; return read(values, 4294967296)",
+        "let values = [11, 22]; let mut idx = 2; if opaque() == 1 { idx += 1; if idx == 2 { idx = 0 } } return values[idx]",
+    ];
+    for backend in ["cranelift", "llvm"] {
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            std::fs::write(&path, valid).unwrap();
+            let compiled = compile_file_with_backend(&path, profile, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+            let output = run_native_output(compiled.output.as_deref().unwrap());
+            assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+        }
+        let mut source = String::from("use core.env; fn read(values: [i32; 2], idx: usize) -> i32 { return values[idx] } fn opaque() -> i32 { return 0 } fn main() -> i32 { let selected = env.get(\"FZY_ARRAY_BOUNDS_CASE\")\n");
+        for (case, body) in cases.iter().enumerate() {
+            // Distinct names also exercise the real per-binding type metadata.
+            let body = body
+                .replace("values", &format!("values_{case}"))
+                .replace("idx", &format!("idx_{case}"));
+            source.push_str(&format!("if selected == \"{case}\" {{ {body} }}\n"));
+        }
+        source.push_str("return 99 }");
+        std::fs::write(&path, source).unwrap();
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let compiled = compile_file_with_backend(&path, profile, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+            for (case, body) in cases.iter().enumerate() {
+                let output = Command::new(compiled.output.as_deref().unwrap())
+                    .env("FZY_ARRAY_BOUNDS_CASE", case.to_string())
+                    .output()
+                    .unwrap();
+                use std::os::unix::process::ExitStatusExt;
+                assert!(
+                    matches!(output.status.signal(), Some(4) | Some(5)),
+                    "{backend}, {body}: invalid index did not trap: {output:?}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

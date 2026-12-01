@@ -148,8 +148,6 @@ struct ClifArrayBinding {
     stack_slot: cranelift_codegen::ir::StackSlot,
     len: usize,
     element_ty: ClifType,
-    element_bits: u16,
-    element_align: u8,
     element_stride: u8,
 }
 

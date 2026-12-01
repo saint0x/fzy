@@ -4673,3 +4673,22 @@ fn trait_declarations_reject_duplicate_members_and_unknown_method_bounds() {
         assert!(typed.trait_violations.iter().any(|detail| detail.contains(expected)), "{expected}: {:?}", typed.trait_violations);
     }
 }
+
+#[test]
+fn empty_array_bindings_use_explicit_element_types_and_check_length() {
+    for (source, valid) in [
+        ("fn main() { let values: [f64; 0] = []; }", true),
+        ("fn main() { let values: [i32; 0] = ([]); }", true),
+        ("fn main() { let values: [i32; 1] = []; }", false),
+        ("fn main() { let values = []; }", false),
+    ] {
+        let module = parser::parse(source, "empty_array").unwrap();
+        let typed = crate::lower(&module);
+        assert_eq!(
+            typed.type_errors == 0,
+            valid,
+            "{source}: {:?}",
+            typed.type_error_details
+        );
+    }
+}

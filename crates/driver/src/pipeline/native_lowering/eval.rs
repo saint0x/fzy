@@ -235,33 +235,6 @@ pub(crate) fn is_native_data_plane_string_call(callee: &str) -> bool {
             .is_some_and(|import| import.callee.starts_with("str."))
 }
 
-pub(crate) fn canonicalize_array_index_window(expr: &ast::Expr) -> Option<(String, i32)> {
-    match expr {
-        ast::Expr::Ident(name) => Some((name.clone(), 0)),
-        ast::Expr::Group(inner) => canonicalize_array_index_window(inner),
-        ast::Expr::Binary { op, left, right } => match op {
-            ast::BinaryOp::Add => match (left.as_ref(), right.as_ref()) {
-                (ast::Expr::Ident(name), ast::Expr::Int(offset)) => {
-                    i32::try_from(*offset).ok().map(|off| (name.clone(), off))
-                }
-                (ast::Expr::Int(offset), ast::Expr::Ident(name)) => {
-                    i32::try_from(*offset).ok().map(|off| (name.clone(), off))
-                }
-                _ => None,
-            },
-            ast::BinaryOp::Sub => match (left.as_ref(), right.as_ref()) {
-                (ast::Expr::Ident(name), ast::Expr::Int(offset)) => i32::try_from(*offset)
-                    .ok()
-                    .and_then(|off| off.checked_neg())
-                    .map(|off| (name.clone(), off)),
-                _ => None,
-            },
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 pub(crate) fn collect_used_runtime_imports_from_stmt(
     stmt: &ast::Stmt,
     seen: &mut HashSet<&'static str>,

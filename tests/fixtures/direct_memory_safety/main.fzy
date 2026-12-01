@@ -1,8 +1,8 @@
 fn bounds_probe() -> i32 {
     let values = [7, 11, 13]
-    let hi = 9
-    let lo = -1
-    return values[hi] + values[lo] + values[2]
+    // Invalid indices trap and are tested in isolated native processes.
+    // Keep this fixture running so alias and lifetime probes also execute.
+    return values[2]
 }
 
 fn alias_probe() -> i32 {

@@ -39,7 +39,7 @@ pub(crate) fn clif_emit_linear_stmts(
                     for item in items {
                         lowered_items.push(clif_emit_expr(builder, ctx, item, locals, next_var)?);
                     }
-                    let (element_ty, element_bits, element_align, element_stride) =
+                    let (element_ty, _element_bits, element_align, element_stride) =
                         clif_array_layout_from_values(&lowered_items);
                     let slot_size = (lowered_items.len() as u32) * u32::from(element_stride);
                     let align_shift = element_align.trailing_zeros() as u8;
@@ -64,8 +64,6 @@ pub(crate) fn clif_emit_linear_stmts(
                             stack_slot,
                             len: items.len(),
                             element_ty,
-                            element_bits,
-                            element_align,
                             element_stride,
                         },
                     );
@@ -288,7 +286,7 @@ pub(crate) fn clif_emit_linear_stmts(
                     for item in items {
                         lowered_items.push(clif_emit_expr(builder, ctx, item, locals, next_var)?);
                     }
-                    let (element_ty, element_bits, element_align, element_stride) =
+                    let (element_ty, _element_bits, element_align, element_stride) =
                         clif_array_layout_from_values(&lowered_items);
                     let slot_size = (lowered_items.len() as u32) * u32::from(element_stride);
                     let align_shift = element_align.trailing_zeros() as u8;
@@ -313,8 +311,6 @@ pub(crate) fn clif_emit_linear_stmts(
                             stack_slot,
                             len: items.len(),
                             element_ty,
-                            element_bits,
-                            element_align,
                             element_stride,
                         },
                     );
