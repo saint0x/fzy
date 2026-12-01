@@ -609,6 +609,29 @@ pub(crate) fn native_expr_type(
     structs: &HashMap<String, ast::Struct>,
 ) -> Option<ast::Type> {
     match expr {
+        ast::Expr::Int(value) => Some(ast::Type::Int {
+            signed: true,
+            bits: if i32::try_from(*value).is_ok() {
+                32
+            } else {
+                64
+            },
+        }),
+        ast::Expr::Float { bits, .. } => Some(ast::Type::Float {
+            bits: bits.unwrap_or(64),
+        }),
+        ast::Expr::Bool(_) => Some(ast::Type::Bool),
+        ast::Expr::Char(_) => Some(ast::Type::Char),
+        ast::Expr::Str(_) => Some(ast::Type::Str),
+        ast::Expr::ArrayLiteral(items) => Some(ast::Type::Array {
+            elem: Box::new(native_expr_type(
+                items.first()?,
+                local_type,
+                return_type,
+                structs,
+            )?),
+            len: items.len(),
+        }),
         ast::Expr::Ident(name) => local_type(name),
         ast::Expr::Call { callee, .. } => return_type(callee),
         ast::Expr::Group(inner) | ast::Expr::Await(inner) => {

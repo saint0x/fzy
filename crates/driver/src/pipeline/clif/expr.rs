@@ -18,6 +18,28 @@ pub(crate) fn clif_emit_expr(
     locals: &mut HashMap<String, LocalBinding>,
     next_var: &mut usize,
 ) -> Result<ClifValue> {
+    if matches!(expr, ast::Expr::ArrayLiteral(_) | ast::Expr::If { .. }) {
+        if let Some(abi) = native_expr_type(
+            expr,
+            &|name| clif_local_type(ctx, name).cloned(),
+            &|name| {
+                ctx.function_signatures
+                    .get(name)
+                    .and_then(|sig| sig.ast_return_type.clone())
+            },
+            ctx.struct_defs,
+        )
+        .and_then(|ty| clif_array_abi_from_type(&ty))
+        {
+            let slot = clif_create_stack_slot_for_array_abi(builder, abi);
+            let pointer = builder.ins().stack_addr(pointer_sized_clif_type(), slot, 0);
+            clif_emit_array_expr_to_ptr(builder, ctx, expr, pointer, abi, locals, next_var)?;
+            return Ok(ClifValue {
+                value: pointer,
+                ty: pointer_sized_clif_type(),
+            });
+        }
+    }
     Ok(match expr {
         ast::Expr::Int(v) => {
             let ty = if i32::try_from(*v).is_ok() {

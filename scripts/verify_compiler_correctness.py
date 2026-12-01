@@ -14,6 +14,7 @@ CHECKS = [
     ("driver", "physical_heap"),
     ("driver", "native_collection_snapshots"),
     ("driver", "cross_backend_fixed_array_access"),
+    ("driver", "cross_backend_computed_arrays"),
     ("driver", "cross_backend_nested_conditional_values"),
     ("driver", "cross_backend_native_workers_overlap_at_a_host_barrier"),
     ("driver", "native_task_runtime_reclaims_workers_and_serializes_group_cancellation"),

@@ -185,9 +185,8 @@ pub(crate) fn llvm_emit_array_literal_value(
     let array_ty = format!("[{len} x {element_ty}]");
     let storage = format!("%slot_array_literal_{}", ctx.next_value);
     ctx.declare_alloca(&storage, &array_ty);
-    for (idx, item) in items.iter().enumerate() {
-        let item_value =
-            llvm_emit_expr_as(item, ctx, string_literal_ids, task_ref_ids, &element_ty)?;
+    for (idx, item) in lowered_items.into_iter().enumerate() {
+        let item_value = llvm_cast_value(ctx, item, &element_ty)?;
         let element_ptr = ctx.value();
         ctx.code.push_str(&format!(
             "  {element_ptr} = getelementptr inbounds {array_ty}, ptr {storage}, i32 0, i64 {idx}\n  store {element_ty} {}, ptr {element_ptr}\n",

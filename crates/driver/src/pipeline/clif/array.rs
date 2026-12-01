@@ -319,6 +319,36 @@ pub(crate) fn clif_emit_array_expr_to_ptr(
     next_var: &mut usize,
 ) -> Result<()> {
     match expr {
+        ast::Expr::Group(inner) | ast::Expr::Await(inner) => {
+            return clif_emit_array_expr_to_ptr(
+                builder, ctx, inner, dest_ptr, abi, locals, next_var,
+            );
+        }
+        ast::Expr::If {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            let condition = clif_emit_expr(builder, ctx, condition, locals, next_var)?;
+            let predicate = clif_truthy_pred(builder, condition);
+            let then_block = builder.create_block();
+            let else_block = builder.create_block();
+            let merge = builder.create_block();
+            builder
+                .ins()
+                .brif(predicate, then_block, &[], else_block, &[]);
+            builder.switch_to_block(then_block);
+            clif_emit_array_expr_to_ptr(builder, ctx, then_expr, dest_ptr, abi, locals, next_var)?;
+            builder.ins().jump(merge, &[]);
+            builder.switch_to_block(else_block);
+            clif_emit_array_expr_to_ptr(builder, ctx, else_expr, dest_ptr, abi, locals, next_var)?;
+            builder.ins().jump(merge, &[]);
+            builder.seal_block(then_block);
+            builder.seal_block(else_block);
+            builder.switch_to_block(merge);
+            builder.seal_block(merge);
+            return Ok(());
+        }
         ast::Expr::Ident(name) => {
             if let Some(binding) = ctx.array_bindings.get(name) {
                 let src_ptr =
@@ -421,10 +451,7 @@ pub(crate) fn clif_emit_array_expr_to_ptr(
         _ => {}
     }
 
-    let lowered = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
-    let src_ptr = cast_clif_value(builder, lowered, pointer_sized_clif_type())?.value;
-    clif_copy_array_memory(builder, src_ptr, dest_ptr, abi);
-    Ok(())
+    bail!("native backend cannot materialize array expression `{expr:?}`")
 }
 
 pub(crate) fn clif_check_array_index(

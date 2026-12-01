@@ -88,9 +88,51 @@ pub(super) fn clif_emit_index_expr(
     locals: &mut HashMap<String, LocalBinding>,
     next_var: &mut usize,
 ) -> Result<ClifValue> {
+    let mut base = base;
+    while let ast::Expr::Group(inner) = base {
+        base = inner;
+    }
+    // Caller-owned storage outlives evaluation of the index and subsequent load.
+    let computed_array = if !matches!(base, ast::Expr::Ident(_)) {
+        native_expr_type(
+            base,
+            &|name| clif_local_type(ctx, name).cloned(),
+            &|name| {
+                ctx.function_signatures
+                    .get(name)
+                    .and_then(|sig| sig.ast_return_type.clone())
+            },
+            ctx.struct_defs,
+        )
+        .and_then(|ty| clif_array_abi_from_type(&ty))
+    } else {
+        None
+    };
+    let computed_pointer = if let Some(abi) = computed_array {
+        let slot = clif_create_stack_slot_for_array_abi(builder, abi);
+        let pointer = builder.ins().stack_addr(pointer_sized_clif_type(), slot, 0);
+        clif_emit_array_expr_to_ptr(builder, ctx, base, pointer, abi, locals, next_var)?;
+        Some(pointer)
+    } else {
+        None
+    };
     let raw_index = clif_emit_expr(builder, ctx, index, locals, next_var)?;
     let wide_index = cast_clif_value(builder, raw_index, types::I64)?;
     let index_value = cast_clif_value(builder, wide_index, default_int_clif_type())?;
+    if let (Some(abi), Some(pointer)) = (computed_array, computed_pointer) {
+        clif_check_array_index(builder, wide_index, abi.len)?;
+        let offset = builder
+            .ins()
+            .imul_imm(wide_index.value, i64::from(abi.element_stride));
+        let address = builder.ins().iadd(pointer, offset);
+        let loaded = builder
+            .ins()
+            .load(abi.element_ty, MemFlags::new(), address, 0);
+        return Ok(ClifValue {
+            value: loaded,
+            ty: abi.element_ty,
+        });
+    }
     if let Some(kind) = clif_vec_element_type(base, ctx) {
         let helper_name = match kind {
             "f32" => NATIVE_VEC_GET_F32,
@@ -175,5 +217,5 @@ pub(super) fn clif_emit_index_expr(
             }
         }
     }
-    clif_emit_expr(builder, ctx, base, locals, next_var)
+    bail!("native backend cannot lower indexed expression base `{base:?}`")
 }

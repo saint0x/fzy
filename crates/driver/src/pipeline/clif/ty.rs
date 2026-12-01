@@ -68,15 +68,8 @@ pub(crate) fn clif_array_abi_from_type(ty: &ast::Type) -> Option<ClifArrayAbi> {
         return None;
     };
     let element_ty = ast_signature_type_to_clif_type(elem.as_ref())?;
-    let (element_align, element_stride) = if element_ty == types::I8 {
-        (1, 1)
-    } else if element_ty == types::I16 {
-        (2, 2)
-    } else if element_ty == types::I64 || element_ty == types::F64 {
-        (8, 8)
-    } else {
-        (4, 4)
-    };
+    let element_stride = u8::try_from(element_ty.bytes()).ok()?;
+    let element_align = element_stride;
     Some(ClifArrayAbi {
         len: *len,
         element_ty,
@@ -98,7 +91,11 @@ pub(crate) fn default_int_clif_type() -> ClifType {
 }
 
 pub(crate) fn clif_array_layout_from_values(values: &[ClifValue]) -> (ClifType, u16, u8, u8) {
-    let element_ty = if values.iter().any(|value| value.ty == types::F64) {
+    let element_ty = if let Some(vector) = values.first().filter(|value| value.ty.is_vector()) {
+        vector.ty
+    } else if values.iter().any(|value| value.ty == types::I128) {
+        types::I128
+    } else if values.iter().any(|value| value.ty == types::F64) {
         types::F64
     } else if values.iter().any(|value| value.ty == types::F32) {
         types::F32

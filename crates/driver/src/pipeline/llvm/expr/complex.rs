@@ -78,9 +78,45 @@ pub(crate) fn llvm_emit_complex_expr(
             })
         })()),
         ast::Expr::Index { base, index } => Some((|| {
+            let mut base = base.as_ref();
+            while let ast::Expr::Group(inner) = base {
+                base = inner;
+            }
+            let computed_array = if !matches!(base, ast::Expr::Ident(_))
+                && native_expr_type(
+                    base,
+                    &|name| ctx.local_types.get(name).cloned(),
+                    &|name| {
+                        ctx.function_sigs
+                            .get(name)
+                            .and_then(|sig| sig.ast_return_type.clone())
+                    },
+                    &ctx.struct_defs,
+                )
+                .is_some_and(|ty| matches!(ty, ast::Type::Array { .. }))
+            {
+                let value = llvm_emit_expr(base, ctx, string_literal_ids, task_ref_ids)?;
+                let slot = format!("%slot_array_index_{}", ctx.next_value);
+                ctx.next_value += 1;
+                let binding =
+                    llvm_array_binding_from_ir_type(&slot, &value.ty).ok_or_else(|| {
+                        anyhow!("native array expression did not produce array storage")
+                    })?;
+                ctx.declare_alloca(&binding.storage, &value.ty);
+                ctx.code.push_str(&format!(
+                    "  store {} {}, ptr {}\n",
+                    value.ty, value.value, binding.storage
+                ));
+                Some(binding)
+            } else {
+                None
+            };
             let wide_index =
                 llvm_emit_expr_as(index, ctx, string_literal_ids, task_ref_ids, "i64")?;
             let index_value = llvm_cast_value(ctx, wide_index.clone(), "i32")?.value;
+            if let Some(binding) = computed_array {
+                return llvm_emit_array_index_from_binding(binding, &wide_index.value, ctx);
+            }
             if let Some(kind) = llvm_vec_element_type(base, ctx) {
                 let base_handle = llvm_emit_expr_as(
                     base,
@@ -106,7 +142,7 @@ pub(crate) fn llvm_emit_complex_expr(
                     ty: ret_ty.to_string(),
                 });
             }
-            if let ast::Expr::Ident(name) = base.as_ref() {
+            if let ast::Expr::Ident(name) = base {
                 if let Some(binding) = ctx.array_slots.get(name).cloned() {
                     return llvm_emit_array_index_from_binding(binding, &wide_index.value, ctx);
                 }
@@ -162,7 +198,7 @@ pub(crate) fn llvm_emit_complex_expr(
                 ));
                 return llvm_emit_array_index_from_binding(binding, &wide_index.value, ctx);
             }
-            Ok(base_value)
+            bail!("native backend cannot lower indexed expression base `{base:?}`")
         })()),
         ast::Expr::Call { callee, args } => Some((|| {
             if let Some(value) = eval_const_i32_call(callee, args, &ctx.const_strings) {

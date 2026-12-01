@@ -1369,3 +1369,80 @@ fn main() -> i32 {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_computed_arrays_preserve_storage_order_and_bounds() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = std::env::temp_dir().join(format!(
+        "fzy-computed-arrays-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    let source = r#"
+use core.env;
+use core.simd;
+static mut TRACE: i32 = 0;
+fn mark(value: i32) -> i32 { TRACE = TRACE * 10 + value; return value }
+fn numbers() -> [i32; 2] { discard mark(1); defer mark(2); return [11, 22] }
+fn wrong() -> [i32; 2] { discard mark(9); return [99, 99] }
+fn index() -> usize { discard mark(3); return 1 }
+fn choose() -> i32 { discard mark(4); return 1 }
+fn floats() -> [f64; 2] { return [1.25, 2.5] }
+fn vectors() -> [i32x4; 2] { return [simd.i32x4_splat(4), simd.i32x4_splat(7)] }
+fn main() -> i32 {
+    let selected = env.get("FZY_COMPUTED_ARRAY_CASE")
+    if selected == "returned" { return numbers()[2] }
+    if selected == "literal" { return [11, 22][-1] }
+    if selected == "conditional" { let huge: usize = 4294967296; return (if choose() == 1 { numbers() } else { wrong() })[huge] }
+    let first = numbers()[index()]
+    if first != 22 || TRACE != 123 { return 11 }
+    TRACE = 0
+    let second = [mark(4), mark(5)][index()]
+    if second != 5 || TRACE != 453 { return 12 }
+    TRACE = 0
+    let third = (if choose() == 1 { numbers() } else { wrong() })[index()]
+    if third != 22 || TRACE != 4123 { return 13 }
+    TRACE = 0
+    let fourth = (if choose() == 0 { wrong() } else { numbers() })[index()]
+    if fourth != 22 || TRACE != 4123 { return 14 }
+    TRACE = 0
+    let saved = if choose() == 1 { numbers() } else { wrong() }
+    if saved[index()] != 22 || TRACE != 4123 { return 15 }
+    let local = [31, 32]
+    if (local)[1] != 32 { return 16 }
+    if floats()[1] != 2.5 { return 17 }
+    if simd.i32x4_lane2(vectors()[1]) != 7 { return 18 }
+    let vector_array = [simd.i32x4_splat(8), simd.i32x4_splat(9)]
+    if simd.i32x4_lane3(vector_array[1]) != 9 { return 19 }
+    return 42
+}
+"#;
+    std::fs::write(&path, source).unwrap();
+    for backend in ["cranelift", "llvm"] {
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let compiled = compile_file_with_backend(&path, profile, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+            let binary = compiled.output.as_deref().unwrap();
+            let output = Command::new(binary)
+                .env_remove("FZY_COMPUTED_ARRAY_CASE")
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+            for case in ["returned", "literal", "conditional"] {
+                let output = Command::new(binary)
+                    .env("FZY_COMPUTED_ARRAY_CASE", case)
+                    .output()
+                    .unwrap();
+                assert!(
+                    matches!(output.status.signal(), Some(4) | Some(5)),
+                    "{backend}, {case}: {output:?}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
