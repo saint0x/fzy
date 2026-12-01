@@ -1,0 +1,28 @@
+use core.mem;
+use fzbounds;
+fn main() -> i32 {
+    let state = fzbounds.runtime.make(fzbounds.budget.production_budget(), fzbounds.runtime.mode_strict())
+    if state.physical_enforced != 1 { return 1 }
+    if mem.heap_limit_bytes() != 67108864 { return 2 }
+    let reserved = mem.heap_reserved_bytes()
+    if reserved > 67108864 { return 3 }
+    let before = mem.heap_live_bytes()
+    let frozen = fzbounds.runtime.freeze(state)
+    let mut i = 0
+    while i < 256 {
+        let record = map.new()
+        discard map.set(record, "payload", str.from_i32(i))
+        i = i + 1
+    }
+    if mem.heap_live_bytes() <= before { return 4 }
+    if fzbounds.runtime.assert_no_heap_growth(reserved, mem.heap_reserved_bytes()) != 1 { return 5 }
+    let declined = mem.alloc_zeroed(67108864)
+    defer free(declined)
+    if mem.is_null(declined) != 1 { return 6 }
+    if mem.heap_reserved_bytes() != reserved { return 7 }
+    let report = fzbounds.runtime.inspection_json(frozen)
+    if str.contains(report, "\"physical_enforced\":true") != 1 { return 8 }
+    if str.contains(report, "\"physical_heap\":{") != 1 { return 9 }
+    if str.contains(report, "\"growth_frozen\":true") != 1 { return 10 }
+    return 0
+}

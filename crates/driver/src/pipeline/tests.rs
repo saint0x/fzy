@@ -41,4 +41,7 @@ mod part_15;
 #[path = "tests/part_16.rs"]
 mod part_16;
 
+#[path = "tests/physical_heap.rs"]
+mod physical_heap;
+
 use self::part_01::*;

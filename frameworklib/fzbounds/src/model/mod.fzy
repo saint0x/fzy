@@ -1,3 +1,4 @@
+use core.mem;
 struct Budget {
     max_memory_bytes: i32,
     max_regions: i32,
@@ -38,6 +39,7 @@ struct RegionLog {
     closed_flags: ListHandle,
 }
 struct RuntimeState {
+    physical_enforced: i32,
     budget: Budget,
     max_memory_bytes: i32,
     mode: str,
@@ -236,6 +238,7 @@ fn region_log_append(log: RegionLog, item: Region) -> RegionLog {
 }
 fn runtime_state(budget: Budget, mode: str) -> RuntimeState {
     return RuntimeState {
+        physical_enforced: 0,
         budget: budget,
         max_memory_bytes: budget.max_memory_bytes,
         mode: mode,
@@ -255,8 +258,9 @@ fn runtime_state(budget: Budget, mode: str) -> RuntimeState {
         injected_alloc_fail: 0,
     }
 }
-fn runtime_state_full(budget: Budget, mode: str, max_memory_bytes: i32, frozen: i32, memory_used: i32, memory_peak: i32, allocations_total: i32, overflows_total: i32, rejected_total: i32, region_count: i32, region_peak: i32, assert_failures_total: i32, closed_regions: RegionLog, overflow_events: OverflowLog, audit_events: AuditLog, injected_region: str, injected_alloc_fail: i32,) -> RuntimeState {
+fn runtime_state_full(budget: Budget, mode: str, max_memory_bytes: i32, frozen: i32, memory_used: i32, memory_peak: i32, allocations_total: i32, overflows_total: i32, rejected_total: i32, region_count: i32, region_peak: i32, assert_failures_total: i32, closed_regions: RegionLog, overflow_events: OverflowLog, audit_events: AuditLog, injected_region: str, injected_alloc_fail: i32, physical_enforced: i32) -> RuntimeState {
     return RuntimeState {
+        physical_enforced: physical_enforced,
         budget: budget,
         max_memory_bytes: max_memory_bytes,
         mode: mode,
@@ -607,7 +611,11 @@ fn bounded_buffer_json(item: BoundedBuffer) -> str {
     return json.object(payload)
 }
 fn runtime_json(state: RuntimeState) -> str {
+    let physical = if mem.heap_is_native() == 1 { mem.heap_stats_json() } else { "null" }
     let payload = map.new()
+    discard map.set(payload, "memory_accounting", json.str("requested_bytes"))
+    discard map.set(payload, "physical_enforced", json_bool(state.physical_enforced))
+    discard map.set(payload, "physical_heap", physical)
     discard map.set(payload, "mode", json.str(state.mode))
     discard map.set(payload, "frozen", json_bool(state.frozen))
     discard map.set(payload, "max_memory_bytes", json_i32(state.max_memory_bytes))

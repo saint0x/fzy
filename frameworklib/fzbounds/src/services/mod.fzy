@@ -92,7 +92,7 @@ fn doctor_json() -> str {
     return doctor_report_json(doctor())
 }
 fn strict_demo() -> RuntimeDemoReport {
-    let mut state = runtime.make(budget.default_budget(), runtime.mode_strict())
+    let mut state = runtime.simulate(budget.default_budget(), runtime.mode_strict())
     state = runtime.allocate(state, 2048, "boot", "warm")
     state = runtime.freeze(state)
     state = runtime.allocate(state, 128, "request", "late_alloc")
@@ -112,7 +112,7 @@ fn strict_demo_json() -> str {
 }
 fn audit_demo() -> RuntimeDemoReport {
     let small = budget.make(4096, 8, 8, 8, 8, 8, 8, 8, 8, 8)
-    let mut state = runtime.make(small, runtime.mode_audit())
+    let mut state = runtime.simulate(small, runtime.mode_audit())
     state = runtime.allocate(state, 3072, "boot", "cache")
     state = runtime.freeze(state)
     state = runtime.allocate(state, 2048, "request", "body")
@@ -175,7 +175,7 @@ fn buffer_summary_json(value: BufferSummary) -> str {
     return json.object(payload)
 }
 fn inspect() -> InspectReport {
-    let mut state = runtime.make(budget.production_budget(), runtime.mode_strict())
+    let mut state = runtime.simulate(budget.production_budget(), runtime.mode_strict())
     state = runtime.allocate(state, 8192, "boot", "service_boot")
     state = runtime.freeze(state)
     state = runtime.allocate(state, 3072, "request", "request_region")
@@ -273,7 +273,7 @@ fn fzweb_json() -> str {
     return integration.fzweb_profile_json(fzweb())
 }
 fn metrics_text() -> str {
-    let mut state = runtime.make(budget.default_budget(), runtime.mode_strict())
+    let mut state = runtime.simulate(budget.default_budget(), runtime.mode_strict())
     state = runtime.allocate(state, 2048, "boot", "warm")
     state = runtime.freeze(state)
     state = runtime.allocate(state, 128, "request", "late_alloc")

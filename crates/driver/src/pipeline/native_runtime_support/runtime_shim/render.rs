@@ -122,6 +122,7 @@ extern char** environ;
 
 "#,
     );
+    c.push_str(&super::heap::section());
     c.push_str("typedef int32_t (*fz_task_entry_fn)(void);\n");
     c.push_str("typedef int32_t (*fz_callback_i32_v0)(int32_t);\n");
     c.push_str("typedef uint64_t fz_async_handle_t;\n");

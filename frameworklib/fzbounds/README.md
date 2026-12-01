@@ -77,3 +77,15 @@ Compiler DX note:
 - `fzbounds audit-demo`
 - `fzbounds audit-demo-json`
 - `fzbounds fzweb`
+
+## Physical memory enforcement
+
+`runtime.make(budget, "strict")` configures the native process's managed heap with `budget.max_memory_bytes` as its actual mapped-page ceiling. It reserves and touches that storage before returning. Allocation headers, alignment, allocator metadata/free storage, runtime strings, aggregate/list/map/byte stores, and explicit `alloc` allocations share the ceiling. Existing runtime storage must fit; a too-small or unreservable limit terminates with an explicit diagnostic. Configure the process bound early. Independent quota pools are not implied by creating multiple state values.
+
+`runtime.freeze(state)` prevents new heap mappings for an enforced state. Runtime operations may reuse storage already reserved inside the pool. `mem.freeze()` additionally rejects new explicit owned allocations; `mem.unfreeze()` ends both freezes. Numeric `mem.heap_*_bytes()` queries do not allocate. `mem.heap_stats_json()` creates a managed string and reports a snapshot taken before rendering it.
+
+The physical contract covers native runtime-managed heap mappings. It excludes static data, thread stacks, foreign-provider working memory, GPU memory, and kernel resources; it is not a total RSS bound. This distinction is reported separately from the legacy `memory_used`/`memory_peak` requested-byte counters. JSON reports include `memory_accounting`, `physical_enforced`, and the real `physical_heap` metrics.
+
+`runtime.simulate(...)` explicitly creates a model for examples and profile reports. Doctor/inspect/demo builders use this path and report `physical_enforced: false`; they do not silently change a caller's process limit. Interpreted `fz test` also uses model state (`mem.heap_is_native() == 0`) and cannot establish native physical allocation claims. Physical tests execute both native backends under the host-backed Fozzy regression runner.
+
+Arena/region records still describe requested capacity; automatic reclamation and independent per-region backing remain part of the compiler/runtime hardening work. The process heap ceiling is enforced even when such bookkeeping or telemetry continues to grow: internal exhaustion terminates rather than bypass the limit. Explicit owned allocation APIs preserve their null-on-failure contract.

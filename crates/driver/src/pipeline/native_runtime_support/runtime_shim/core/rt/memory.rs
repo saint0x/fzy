@@ -45,7 +45,7 @@ static uintptr_t fz_owned_allocate(uintptr_t size, uintptr_t alignment, int zero
     return 0;
   }
   size_t total = sizeof(fz_owned_allocation) + (size_t)alignment - 1 + payload_bytes;
-  fz_owned_allocation* entry = (fz_owned_allocation*)malloc(total);
+  fz_owned_allocation* entry = (fz_owned_allocation*)fz_heap_try_malloc(total);
   if (entry == NULL) {
     pthread_mutex_unlock(&fz_owned_memory_lock);
     return 0;
@@ -101,12 +101,26 @@ void fz_native_mem_freeze(void) {
   pthread_mutex_lock(&fz_owned_memory_lock);
   fz_owned_memory_frozen = 1;
   pthread_mutex_unlock(&fz_owned_memory_lock);
+  fz_native_mem_heap_freeze_growth();
 }
 
 void fz_native_mem_unfreeze(void) {
   pthread_mutex_lock(&fz_owned_memory_lock);
   fz_owned_memory_frozen = 0;
   pthread_mutex_unlock(&fz_owned_memory_lock);
+  fz_native_mem_heap_unfreeze_growth();
+}
+
+int32_t fz_native_mem_heap_stats_json(void) {
+  char buffer[512];
+  pthread_mutex_lock(&fz_heap_lock);
+  int length = snprintf(buffer, sizeof(buffer),
+    "{\"limit_bytes\":%zu,\"reserved_bytes\":%zu,\"live_bytes\":%zu,\"peak_live_bytes\":%zu,\"peak_reserved_bytes\":%zu,\"live_allocations\":%zu,\"growth_frozen\":%s}",
+    fz_heap_limit, fz_heap_reserved, fz_heap_live, fz_heap_peak_live,
+    fz_heap_peak_reserved, fz_heap_allocations, fz_heap_growth_frozen ? "true" : "false");
+  pthread_mutex_unlock(&fz_heap_lock);
+  if (length < 0 || (size_t)length >= sizeof(buffer)) abort();
+  return fz_intern_slice(buffer, (size_t)length);
 }
 
 int32_t fz_native_mem_is_null(uintptr_t ptr) { return ptr == 0; }

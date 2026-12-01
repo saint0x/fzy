@@ -1243,3 +1243,48 @@ fn cross_backend_trait_defaults_generics_async_and_unsafe_methods() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_nested_conditional_values_preserve_branch_results() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-nested-conditional-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    std::fs::write(
+        &path,
+        r#"
+static mut TRACE: i32 = 0;
+fn mark(value: i32) -> i32 { TRACE = TRACE * 10 + value; return value }
+fn select(outer: i32, inner: i32) -> i32 {
+    return if outer == 1 { if inner == 1 { mark(1) } else { mark(2) } }
+        else { if inner == 1 { mark(3) } else { if inner == 2 { mark(4) } else { mark(5) } } }
+}
+fn main() -> i32 {
+    if select(1, 1) != 1 { return 11 }
+    if select(1, 0) != 2 { return 12 }
+    if select(0, 1) != 3 { return 13 }
+    if select(0, 2) != 4 { return 14 }
+    if select(0, 0) != 5 { return 15 }
+    if TRACE != 12345 { return 16 }
+    let mode = str.concat("str", "ict")
+    let value = if mode == "" { if mode == "strict" { 1 } else { 0 } }
+        else { if mode == "strict" { 1 } else { 0 } }
+    if value != 1 { return 17 }
+    return 42
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["cranelift", "llvm"] {
+        let compiled = compile_file_with_backend(&path, BuildProfile::Dev, Some(backend)).unwrap();
+        assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+        let output = run_native_output(compiled.output.as_deref().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

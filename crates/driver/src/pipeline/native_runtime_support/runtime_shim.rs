@@ -4,6 +4,8 @@ mod build;
 mod core;
 #[path = "runtime_shim/gpu.rs"]
 mod gpu;
+#[path = "runtime_shim/heap.rs"]
+mod heap;
 #[path = "runtime_shim/http.rs"]
 mod http;
 #[path = "runtime_shim/proc.rs"]

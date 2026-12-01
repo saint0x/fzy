@@ -139,6 +139,13 @@ impl NativeTestRuntime {
                 }
                 Ok(Value::I32(0))
             }
+            "mem.heap_is_native" => {
+                expect_arity(callee_name, &args, 0)?;
+                Ok(Value::I32(0))
+            }
+            name if name.starts_with("mem.heap_") => Err(TestExecError::Unsupported(
+                format!("{name} requires native execution; interpreted tests do not measure native physical heap allocations"),
+            )),
             "mem.freeze" | "mem.unfreeze" => {
                 expect_arity(callee_name, &args, 0)?;
                 self.memory_frozen = callee_name == "mem.freeze";

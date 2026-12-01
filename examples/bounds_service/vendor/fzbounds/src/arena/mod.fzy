@@ -12,7 +12,7 @@ fn alloc(arena: model.Arena, bytes: i32) -> model.Arena {
     if bytes <= 0 {
         return arena
     }
-    if arena.used_bytes + bytes > arena.capacity_bytes {
+    if bytes > arena.capacity_bytes - arena.used_bytes {
         return model.arena_full(arena.capacity_bytes, arena.used_bytes, arena.peak_bytes, arena.allocations, arena.resets, arena.overflows + 1, "arena capacity exceeded")
     }
     let next_used = arena.used_bytes + bytes

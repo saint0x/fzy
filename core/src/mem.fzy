@@ -28,3 +28,24 @@ fn live_allocations() -> usize { return mem.live_allocations() }
 fn is_frozen() -> i32 { return mem.is_frozen() }
 
 fn is_null(ptr: *mut u8) -> i32 { return mem.is_null(ptr) }
+
+// Native managed-heap controls account mapped pages, allocation headers,
+// alignment, free storage, runtime stores and explicit allocations together.
+// They exclude stacks, static data, foreign-provider memory and GPU allocations.
+// The interpreted test backend reports heap_is_native() == 0.
+fn heap_is_native() -> i32 { return mem.heap_is_native() }
+fn heap_set_limit(capacity: usize) -> i32 { return mem.heap_set_limit(capacity) }
+fn heap_reserve(capacity: usize) -> i32 { return mem.heap_reserve(capacity) }
+fn heap_require_limit(capacity: usize) -> void { mem.heap_require_limit(capacity) }
+fn heap_freeze_growth() -> void { mem.heap_freeze_growth() }
+fn heap_unfreeze_growth() -> void { mem.heap_unfreeze_growth() }
+fn heap_limit_bytes() -> usize { return mem.heap_limit_bytes() }
+fn heap_reserved_bytes() -> usize { return mem.heap_reserved_bytes() }
+fn heap_live_bytes() -> usize { return mem.heap_live_bytes() }
+fn heap_peak_live_bytes() -> usize { return mem.heap_peak_live_bytes() }
+fn heap_peak_reserved_bytes() -> usize { return mem.heap_peak_reserved_bytes() }
+
+// Checked bridge for positive i32 framework budgets; no signed wraparound.
+fn heap_require_budget(capacity: i32) -> void { mem.heap_require_budget(capacity) }
+// Produces an allocated JSON snapshot; numeric heap queries allocate no memory.
+fn heap_stats_json() -> str { return mem.heap_stats_json() }

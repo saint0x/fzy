@@ -1,6 +1,6 @@
 {
   "schemaVersion": "fozzylang.lock.v0",
-  "dependencyGraphHash": "5fd824f0f22cf252678753a9eb9c262fc341c012ea8ccff551f2516b8dc2a411",
+  "dependencyGraphHash": "06f0b8efabe516b518a1a1336ec37789587e38e7a91261951ff0f8f3c2427552",
   "graph": {
     "package": {
       "name": "bounds_service",
@@ -17,7 +17,7 @@
           "version": "0.1.0"
         },
         "manifestHash": "408b06ba6620d2f7fcc7840a7aa93ad4f7d7ab6a6564b4d99c17863d0397cf01",
-        "sourceHash": "7deaff64dd1573f78014213165d4e0b69648d9ae1b1f6a49e34313959cb27e05"
+        "sourceHash": "7860f683f97c3b2003765785d6eee18b01700bff31d1260a0206a0ab96b7de00"
       }
     ]
   }

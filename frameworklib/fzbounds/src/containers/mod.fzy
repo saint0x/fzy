@@ -146,10 +146,11 @@ fn buffer_make(capacity_bytes: i32) -> model.BoundedBuffer {
     return model.bounded_buffer(capacity_bytes)
 }
 fn buffer_write_text(buffer: model.BoundedBuffer, value: str) -> model.BoundedBuffer {
-    let next_used = buffer.used_bytes + str.len(value)
-    if next_used>buffer.capacity_bytes {
+    let length = str.len(value)
+    if buffer.used_bytes > buffer.capacity_bytes || length > buffer.capacity_bytes - buffer.used_bytes {
         return model.bounded_buffer_full(buffer.capacity_bytes, buffer.used_bytes, buffer.peak_bytes, buffer.overflows + 1, buffer.data, "buffer capacity exceeded")
     }
+    let next_used = buffer.used_bytes + length
     let next_data = str.concat(buffer.data, value)
     return model.bounded_buffer_full(buffer.capacity_bytes, next_used, peak_of(buffer.peak_bytes, next_used), buffer.overflows, next_data, "")
 }

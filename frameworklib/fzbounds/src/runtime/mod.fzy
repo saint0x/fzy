@@ -1,4 +1,5 @@
 use core.time;
+use core.mem;
 use model;
 fn mode_off() -> str {
     return "off"
@@ -12,17 +13,31 @@ fn mode_audit() -> str {
 fn mode_strict() -> str {
     return "strict"
 }
-fn make(budget: model.Budget, mode: str) -> model.RuntimeState {
+fn simulate(budget: model.Budget, mode: str) -> model.RuntimeState {
     return model.runtime_state(budget, mode)
 }
+fn make(budget: model.Budget, mode: str) -> model.RuntimeState {
+    let state = model.runtime_state(budget, mode)
+    let mut enforced = 0
+    if mode == mode_strict() && mem.heap_is_native() == 1 {
+        mem.heap_require_budget(budget.max_memory_bytes)
+        enforced = 1
+    }
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail, enforced)
+}
 fn freeze(state: model.RuntimeState) -> model.RuntimeState {
-    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, 1, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail)
+    if state.physical_enforced == 1 { mem.heap_freeze_growth() }
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, 1, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail, state.physical_enforced)
 }
 fn inject_overflow(state: model.RuntimeState, region: str) -> model.RuntimeState {
-    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, region, state.injected_alloc_fail)
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, region, state.injected_alloc_fail, state.physical_enforced)
 }
 fn inject_allocation_failure(state: model.RuntimeState) -> model.RuntimeState {
-    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, 1)
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, 1, state.physical_enforced)
+}
+fn add_count(value: i32, increment: i32) -> i32 {
+    if increment > 0 && value > 2147483647 - increment { return 2147483647 }
+    return value + increment
 }
 fn peak_of(left: i32, right: i32) -> i32 {
     if left >= right {
@@ -50,12 +65,12 @@ fn allows_runtime_allocation(state: model.RuntimeState) -> i32 {
 }
 fn record_audit(state: model.RuntimeState, message: str) -> model.RuntimeState {
     let events = model.audit_log_append(state.audit_events, message, time.monotonic_ms())
-    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, events, state.injected_region, state.injected_alloc_fail)
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, events, state.injected_region, state.injected_alloc_fail, state.physical_enforced)
 }
 fn record_overflow(state: model.RuntimeState, resource: str, capacity: i32, attempt: i32, region: str, message: str, rejected: i32) -> model.RuntimeState {
     let event = model.overflow_event(resource, capacity, attempt, region, message, time.monotonic_ms(), rejected)
     let events = model.overflow_log_append(state.overflow_events, event)
-    let mut next = model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total + 1, state.rejected_total + rejected, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, events, state.audit_events, state.injected_region, state.injected_alloc_fail)
+    let mut next = model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, add_count(state.overflows_total, 1), add_count(state.rejected_total, rejected), state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, events, state.audit_events, state.injected_region, state.injected_alloc_fail, state.physical_enforced)
     if state.mode == mode_audit() || state.mode == mode_warn() {
         next = record_audit(next, message)
     }
@@ -66,13 +81,13 @@ fn allocate(state: model.RuntimeState, bytes: i32, region: str, resource: str) -
         return state
     }
     if state.injected_alloc_fail == 1 {
-        return record_overflow(state, resource, state.max_memory_bytes, state.memory_used + bytes, region, "allocation failure injected", 1)
+        return record_overflow(state, resource, state.max_memory_bytes, add_count(state.memory_used, bytes), region, "allocation failure injected", 1)
     }
     if state.injected_region != "" && state.injected_region == region {
-        return record_overflow(state, resource, state.max_memory_bytes, state.memory_used + bytes, region, "overflow injected", 1)
+        return record_overflow(state, resource, state.max_memory_bytes, add_count(state.memory_used, bytes), region, "overflow injected", 1)
     }
-    let attempt = state.memory_used + bytes
-    let over_budget = if attempt > state.max_memory_bytes {
+    let attempt = add_count(state.memory_used, bytes)
+    let over_budget = if state.memory_used > state.max_memory_bytes || bytes > state.max_memory_bytes - state.memory_used {
         1
     } else {
         0
@@ -90,9 +105,9 @@ fn allocate(state: model.RuntimeState, bytes: i32, region: str, resource: str) -
     }
     let mut next_used = attempt
     if state.mode == mode_off() {
-        next_used = state.memory_used + bytes
+        next_used = add_count(state.memory_used, bytes)
     }
-    let mut next = model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, next_used, peak_of(state.memory_peak, next_used), state.allocations_total + 1, state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail)
+    let mut next = model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, next_used, peak_of(state.memory_peak, next_used), add_count(state.allocations_total, 1), state.overflows_total, state.rejected_total, state.region_count, state.region_peak, state.assert_failures_total, state.closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail, state.physical_enforced)
     if over_budget == 1 {
         next = record_overflow(next, resource, state.max_memory_bytes, attempt, region, "bounds exceeded", 0)
     }
@@ -100,10 +115,10 @@ fn allocate(state: model.RuntimeState, bytes: i32, region: str, resource: str) -
 }
 fn record_region(state: model.RuntimeState, region: model.Region) -> model.RuntimeState {
     let closed_regions = model.region_log_append(state.closed_regions, region)
-    let next_count = state.region_count + 1
-    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, next_count, peak_of(state.region_peak, next_count), state.assert_failures_total, closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail)
+    let next_count = add_count(state.region_count, 1)
+    return model.runtime_state_full(state.budget, state.mode, state.max_memory_bytes, state.frozen, state.memory_used, state.memory_peak, state.allocations_total, state.overflows_total, state.rejected_total, next_count, peak_of(state.region_peak, next_count), state.assert_failures_total, closed_regions, state.overflow_events, state.audit_events, state.injected_region, state.injected_alloc_fail, state.physical_enforced)
 }
-fn assert_no_heap_growth(before_bytes: i32, after_bytes: i32) -> i32 {
+fn assert_no_heap_growth(before_bytes: usize, after_bytes: usize) -> i32 {
     if after_bytes <= before_bytes {
         return 1
     }
@@ -119,7 +134,7 @@ fn inspection_json(state: model.RuntimeState) -> str {
     return model.runtime_json(state)
 }
 fn surface_score() -> i32 {
-    let base = make(model.budget_record(1024, 4, 4, 4, 4, 4, 4, 4, 4, 4), mode_strict())
+    let base = simulate(model.budget_record(1024, 4, 4, 4, 4, 4, 4, 4, 4, 4), mode_strict())
     let frozen = freeze(base)
     return str.len(inspection_json(frozen))
 }

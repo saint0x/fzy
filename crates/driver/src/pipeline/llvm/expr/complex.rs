@@ -16,23 +16,31 @@ pub(crate) fn llvm_emit_complex_expr(
             let then_label = ctx.label("if.then");
             let else_label = ctx.label("if.else");
             let merge_label = ctx.label("if.merge");
+            let then_exit = ctx.label("if.then.exit");
+            let else_exit = ctx.label("if.else.exit");
             ctx.code.push_str(&format!(
                 "  br i1 {pred}, label %{then_label}, label %{else_label}\n"
             ));
 
             ctx.code.push_str(&format!("{then_label}:\n"));
             let then_value = llvm_emit_expr(then_expr, ctx, string_literal_ids, task_ref_ids)?;
-            ctx.code.push_str(&format!("  br label %{merge_label}\n"));
+            // Recursive expressions can end in their own merge or guard block.
+            // Dedicated exits give phi inputs the actual predecessor labels.
+            ctx.code.push_str(&format!(
+                "  br label %{then_exit}\n{then_exit}:\n  br label %{merge_label}\n"
+            ));
 
             ctx.code.push_str(&format!("{else_label}:\n"));
             let else_value = llvm_emit_expr(else_expr, ctx, string_literal_ids, task_ref_ids)?;
             let else_value = llvm_cast_value(ctx, else_value, &then_value.ty)?;
-            ctx.code.push_str(&format!("  br label %{merge_label}\n"));
+            ctx.code.push_str(&format!(
+                "  br label %{else_exit}\n{else_exit}:\n  br label %{merge_label}\n"
+            ));
 
             ctx.code.push_str(&format!("{merge_label}:\n"));
             let out = ctx.value();
             ctx.code.push_str(&format!(
-                "  {out} = phi {} [ {}, %{then_label} ], [ {}, %{else_label} ]\n",
+                "  {out} = phi {} [ {}, %{then_exit} ], [ {}, %{else_exit} ]\n",
                 then_value.ty, then_value.value, else_value.value
             ));
             Ok(LlvmValue {

@@ -100,3 +100,9 @@ Mandatory for memory safety releases:
 - `fz ci <trace.fozzy> --json`
 - host-backed parity run for the compiler memory-surface scenario
 - unsafe budget gate (strict mode enforces missing/invalid metadata = 0 and unsafe-context violations = 0)
+
+## Native managed-heap bounds
+
+The native allocator owns page-granular mappings and charges mapped capacity, block headers, alignment and free pool storage. Ordinary runtime allocations and explicit owned payloads use the same synchronized allocator. Coalescing and segregated free lists allow reuse without additional mappings. Heap reservation touches pages before exposure. `mem.heap_set_limit`, `mem.heap_reserve`, `mem.heap_require_limit`, and the checked i32 budget bridge expose control; `mem.heap_*_bytes` exposes allocation-free metrics. A limit below existing mapped storage is rejected. Internal allocation exhaustion fails closed; explicit allocation requests return null.
+
+This is a managed-heap contract, separate from process RSS, static data, stacks, foreign provider allocations, GPU memory, and kernel resources. `mem.live_bytes` continues to count explicit requested payload bytes; it must not be used as total heap accounting. Interpreted tests report no native heap and reject physical measurement/control operations rather than invent native measurements.

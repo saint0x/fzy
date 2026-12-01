@@ -2,6 +2,71 @@ use super::*;
 
 pub(crate) const IMPORTS: &[NativeRuntimeImport] = &[
     NativeRuntimeImport {
+        callee: "mem.heap_require_budget",
+        symbol: "fz_native_mem_heap_require_budget",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_stats_json",
+        symbol: "fz_native_mem_heap_stats_json",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_is_native",
+        symbol: "fz_native_mem_heap_is_native",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_set_limit",
+        symbol: "fz_native_mem_heap_set_limit",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_reserve",
+        symbol: "fz_native_mem_heap_reserve",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_require_limit",
+        symbol: "fz_native_mem_heap_require_limit",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_freeze_growth",
+        symbol: "fz_native_mem_heap_freeze_growth",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_unfreeze_growth",
+        symbol: "fz_native_mem_heap_unfreeze_growth",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_limit_bytes",
+        symbol: "fz_native_mem_heap_limit_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_reserved_bytes",
+        symbol: "fz_native_mem_heap_reserved_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_live_bytes",
+        symbol: "fz_native_mem_heap_live_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_peak_live_bytes",
+        symbol: "fz_native_mem_heap_peak_live_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.heap_peak_reserved_bytes",
+        symbol: "fz_native_mem_heap_peak_reserved_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
         callee: "mem.is_null",
         symbol: "fz_native_mem_is_null",
         arity: 1,

@@ -21,3 +21,5 @@ fz run tests/bounds_service.example.pass.fozzy.json --det --record artifacts/bou
 fz trace verify artifacts/bounds_service.example.trace.fozzy --strict --json
 fz run examples/bounds_service --host-backends --json
 ```
+
+Native startup now installs the production managed-heap budget and freezes mapping growth before command dispatch. Internal runtime storage shares that real 64 MiB ceiling; this is separate from the local requested-byte alignment model and framework profile/demo reports. Those reports label simulation state explicitly. Interpreted tests exercise the model; native host checks exercise physical enforcement. Static data, stacks, foreign/GPU memory and kernel resources are outside the managed-heap contract.
