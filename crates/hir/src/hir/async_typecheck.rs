@@ -109,6 +109,14 @@ pub(crate) struct TypeCheckState<'a> {
     pub(crate) trait_violations: &'a mut Vec<String>,
 }
 
+fn binding_is_mutable(name: &str, scopes: &SymbolScopes, env: &TypeCheckEnv<'_>) -> bool {
+    if scopes.get(name).is_some() {
+        scopes.is_mutable(name)
+    } else {
+        env.global_mutability.get(name).copied().unwrap_or(false)
+    }
+}
+
 fn check_array_write_mutability(
     base: &Expr,
     base_ty: Option<&Type>,
@@ -118,9 +126,7 @@ fn check_array_write_mutability(
 ) {
     if matches!(base_ty, Some(Type::Array { .. })) {
         if let Some(root) = expr_root_binding_name(base) {
-            if !scopes.is_mutable(root)
-                && !env.global_mutability.get(root).copied().unwrap_or(false)
-            {
+            if !binding_is_mutable(root, scopes, env) {
                 record_type_error(
                     state.errors,
                     state.type_error_details,
@@ -131,6 +137,35 @@ fn check_array_write_mutability(
             }
         }
     }
+}
+
+fn check_mutable_borrow_source(
+    expected: &Type,
+    actual: &Type,
+    expr: &Expr,
+    scopes: &SymbolScopes,
+    env: &TypeCheckEnv<'_>,
+    state: &mut TypeCheckState<'_>,
+) {
+    if !matches!(expected, Type::Ref { mutable: true, .. })
+        || matches!(actual, Type::Ref { mutable: true, .. })
+        || !expr_type_compatible(expected, actual, expr)
+    {
+        return;
+    }
+    let Some(root) = expr_root_binding_name(expr) else {
+        return;
+    };
+    if binding_is_mutable(root, scopes, env) {
+        return;
+    }
+    record_type_error(
+        state.errors,
+        state.type_error_details,
+        format!(
+            "cannot create mutable borrow from immutable binding `{root}`; declare `{root}` with `let mut`"
+        ),
+    );
 }
 
 pub(crate) fn type_check_stmt(
@@ -163,6 +198,9 @@ pub(crate) fn type_check_stmt(
                 }
                 _ => infer_expr_type(value, scopes, env, state),
             };
+            if let (Some(expected), Some(actual)) = (ty.as_ref(), inferred.as_ref()) {
+                check_mutable_borrow_source(expected, actual, value, scopes, env, state);
+            }
             let final_ty = match (ty, inferred) {
                 (Some(explicit), Some(actual)) => {
                     if !expr_type_compatible(explicit, &actual, value) {
@@ -201,6 +239,9 @@ pub(crate) fn type_check_stmt(
             value,
         } => {
             let inferred = infer_expr_type(value, scopes, env, state);
+            if let (Some(expected), Some(actual)) = (ty.as_ref(), inferred.as_ref()) {
+                check_mutable_borrow_source(expected, actual, value, scopes, env, state);
+            }
             let final_ty = match (ty, inferred.clone()) {
                 (Some(explicit), Some(actual)) => {
                     if !expr_type_compatible(explicit, &actual, value) {
@@ -265,6 +306,9 @@ pub(crate) fn type_check_stmt(
                 .get(target)
                 .or_else(|| env.global_types.get(target).cloned());
             let value_ty = infer_expr_type(value, scopes, env, state);
+            if let (Some(expected), Some(actual)) = (target_ty.as_ref(), value_ty.as_ref()) {
+                check_mutable_borrow_source(expected, actual, value, scopes, env, state);
+            }
             if let (Some(target_ty), Some(value_ty)) = (target_ty, value_ty) {
                 if !type_compatible(&target_ty, &value_ty) {
                     record_type_error(
@@ -517,6 +561,7 @@ pub(crate) fn type_check_stmt(
         }
         Stmt::Return(Some(expr)) => {
             if let Some(actual) = infer_expr_type(expr, scopes, env, state) {
+                check_mutable_borrow_source(expected_return, &actual, expr, scopes, env, state);
                 if !expr_type_compatible(expected_return, &actual, expr) {
                     record_type_error(
                         state.errors,
@@ -589,7 +634,15 @@ pub(crate) fn type_check_stmt(
                 let value_ty = infer_expr_type(&arm.value, scopes, env, state);
                 if arm.returns {
                     if let Some(actual) = value_ty.as_ref() {
-                        if !type_compatible(expected_return, actual) {
+                        check_mutable_borrow_source(
+                            expected_return,
+                            actual,
+                            &arm.value,
+                            scopes,
+                            env,
+                            state,
+                        );
+                        if !expr_type_compatible(expected_return, actual, &arm.value) {
                             record_type_error(
                                 state.errors,
                                 state.type_error_details,
@@ -644,6 +697,7 @@ pub(crate) fn type_check_stmt(
                 | Some(Type::Vec(elem))
                 | Some(Type::Ptr { to: elem, .. }) => {
                     if let Some(actual) = value_ty.as_ref() {
+                        check_mutable_borrow_source(&elem, actual, &args[2], scopes, env, state);
                         if !expr_type_compatible(&elem, actual, &args[2]) {
                             record_type_error(
                                 state.errors,
@@ -661,6 +715,14 @@ pub(crate) fn type_check_stmt(
                     args: named_args,
                 }) if name == "GpuSlice" && named_args.len() == 1 => {
                     if let Some(actual) = value_ty.as_ref() {
+                        check_mutable_borrow_source(
+                            &named_args[0],
+                            actual,
+                            &args[2],
+                            scopes,
+                            env,
+                            state,
+                        );
                         if !expr_type_compatible(&named_args[0], actual, &args[2]) {
                             record_type_error(
                                 state.errors,
@@ -1256,6 +1318,9 @@ pub(crate) fn infer_expr_type(
                     | Some(Type::Vec(elem))
                     | Some(Type::Ptr { to: elem, .. }) => {
                         if let Some(actual) = value_ty.as_ref() {
+                            check_mutable_borrow_source(
+                                &elem, actual, &args[2], scopes, env, state,
+                            );
                             if !expr_type_compatible(&elem, actual, &args[2]) {
                                 record_type_error(
                                     state.errors,
@@ -1273,6 +1338,14 @@ pub(crate) fn infer_expr_type(
                         args: named_args,
                     }) if name == "GpuSlice" && named_args.len() == 1 => {
                         if let Some(actual) = value_ty.as_ref() {
+                            check_mutable_borrow_source(
+                                &named_args[0],
+                                actual,
+                                &args[2],
+                                scopes,
+                                env,
+                                state,
+                            );
                             if !expr_type_compatible(&named_args[0], actual, &args[2]) {
                                 record_type_error(
                                     state.errors,
@@ -1332,6 +1405,14 @@ pub(crate) fn infer_expr_type(
                 }
                 for (index, expected) in params.iter().enumerate() {
                     if let Some(Some(actual)) = arg_types.get(index) {
+                        check_mutable_borrow_source(
+                            expected,
+                            actual,
+                            &args[index],
+                            scopes,
+                            env,
+                            state,
+                        );
                         if !expr_type_compatible(expected, actual, &args[index])
                             && !ffi_borrowed_str_arg_compatible(
                                 env,
@@ -1678,6 +1759,14 @@ pub(crate) fn infer_expr_type(
                 }
                 for (index, arg_ty) in post_check_arg_types.into_iter().enumerate() {
                     if let (Some(expected), Some(actual)) = (resolved_params.get(index), arg_ty) {
+                        check_mutable_borrow_source(
+                            expected,
+                            &actual,
+                            &args[index],
+                            scopes,
+                            env,
+                            state,
+                        );
                         if !expr_type_compatible(expected, &actual, &args[index])
                             && !ffi_borrowed_str_arg_compatible(
                                 env,

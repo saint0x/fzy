@@ -49,7 +49,7 @@ fn verify_spawn_closure_mutable_borrow_reports_thread_boundary_help() {
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "use core.thread;\nfn touch(v: &'a mut i32) -> i32 {\n    return 0\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    let worker = | | touch(unique)\n    let handle = spawn(worker)\n    return join(handle)\n}\n",
+        "use core.thread;\nfn touch(v: &'a mut i32) -> i32 {\n    return 0\n}\nfn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    let worker = | | touch(unique)\n    let handle = spawn(worker)\n    return join(handle)\n}\n",
     )
     .expect("source should be written");
 
@@ -437,7 +437,7 @@ fn verify_mutable_and_shared_alias_diagnostic_is_snapshot_stable() {
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn touch(a: &'a mut i32, b: &'a i32) -> i32 {\n    return 0\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    touch(x, x)\n    return 0\n}\n",
+        "fn touch(a: &'a mut i32, b: &'a i32) -> i32 {\n    return 0\n}\nfn main() -> i32 {\n    let mut x: i32 = 1\n    touch(x, x)\n    return 0\n}\n",
     )
     .expect("source should be written");
 

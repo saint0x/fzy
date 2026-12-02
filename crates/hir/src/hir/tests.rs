@@ -1838,7 +1838,7 @@ mod tests {
                 return 0;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 touch(x, x);
                 return 0;
             }
@@ -3077,7 +3077,7 @@ mod tests {
                 return 0;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 let worker = | | touch(unique);
                 let handle = spawn(worker);
@@ -3288,7 +3288,7 @@ mod tests {
                 return 0;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 touch(x, x);
                 return 0;
             }
@@ -3303,10 +3303,93 @@ mod tests {
     }
 
     #[test]
-    fn mutable_borrow_then_shared_local_reborrow_is_rejected() {
+    fn mutable_borrow_requires_mutable_owner_binding() {
         let source = r#"
             fn main() -> i32 {
                 let x: i32 = 1;
+                let unique: &'a mut i32 = x;
+                discard unique;
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.type_error_details.iter().any(|detail| {
+            detail.contains(
+                "cannot create mutable borrow from immutable binding `x`; declare `x` with `let mut`",
+            )
+        }));
+    }
+
+    #[test]
+    fn mutable_borrow_call_requires_mutable_owner_binding() {
+        let source = r#"
+            fn touch(value: &'a mut i32) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn main() -> i32 {
+                let x: i32 = 1;
+                return touch(x);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.type_error_details.iter().any(|detail| {
+            detail.contains(
+                "cannot create mutable borrow from immutable binding `x`; declare `x` with `let mut`",
+            )
+        }));
+    }
+
+    #[test]
+    fn mutable_borrow_uses_nearest_binding_mutability() {
+        let source = r#"
+            static mut value: i32 = 0;
+            fn touch(input: &'a mut i32) -> i32 {
+                discard input;
+                return 0;
+            }
+            fn main() -> i32 {
+                let value: i32 = 1;
+                return touch(value);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.type_error_details.iter().any(|detail| {
+            detail.contains(
+                "cannot create mutable borrow from immutable binding `value`; declare `value` with `let mut`",
+            )
+        }));
+    }
+
+    #[test]
+    fn mutable_owner_and_mutable_reference_reborrow_typecheck() {
+        let source = r#"
+            fn touch(value: &'a mut i32) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn relay(value: &'a mut i32) -> i32 {
+                return touch(value);
+            }
+            fn main() -> i32 {
+                let mut x: i32 = 1;
+                let unique: &'a mut i32 = x;
+                return relay(unique);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+    }
+
+    #[test]
+    fn mutable_borrow_then_shared_local_reborrow_is_rejected() {
+        let source = r#"
+            fn main() -> i32 {
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 let shared: &'a i32 = x;
                 discard unique;
@@ -3328,7 +3411,7 @@ mod tests {
     fn shared_borrow_then_mutable_local_reborrow_is_rejected() {
         let source = r#"
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let shared: &'a i32 = x;
                 let unique: &'a mut i32 = x;
                 discard shared;
@@ -3354,7 +3437,7 @@ mod tests {
                 return 0;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 discard inspect(x);
                 discard unique;
@@ -3375,7 +3458,7 @@ mod tests {
     fn mutable_borrow_then_direct_owner_access_is_rejected() {
         let source = r#"
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 discard x;
                 discard unique;
@@ -3399,7 +3482,7 @@ mod tests {
                 return v;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 discard inspect_value(x);
                 discard unique;
@@ -3423,7 +3506,7 @@ mod tests {
                 return v;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let unique: &'a mut i32 = x;
                 discard unique;
                 discard inspect_value(x);
@@ -3606,7 +3689,7 @@ mod tests {
                 return 7;
             }
             fn main() -> i32 {
-                let x: i32 = 1;
+                let mut x: i32 = 1;
                 let shared: &'a i32 = x;
                 let result = mutate(x);
                 discard shared;

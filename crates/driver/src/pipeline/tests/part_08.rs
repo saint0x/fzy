@@ -272,7 +272,7 @@ fn verify_owner_access_after_mutable_borrow_last_use_stays_clean() {
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn inspect_value(v: i32) -> i32 {\n    return v\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard unique\n    discard inspect_value(x)\n    return 0\n}\n",
+        "fn inspect_value(v: i32) -> i32 {\n    return v\n}\nfn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard unique\n    discard inspect_value(x)\n    return 0\n}\n",
     )
     .expect("source should be written");
 

@@ -18,6 +18,8 @@ CHECKS = [
     ("driver", "cross_backend_array_copies_and_return_snapshots"),
     ("hir", "fixed_array_indexed_writes"),
     ("driver", "verify_borrow_analysis_nested_calls_and_deferred_lifo"),
+    ("hir", "mutable_borrow_"),
+    ("hir", "mutable_owner_and_mutable_reference_reborrow"),
     ("hir", "deferred_"),
     ("driver", "cross_backend_nested_conditional_values"),
     ("driver", "cross_backend_native_workers_overlap_at_a_host_barrier"),

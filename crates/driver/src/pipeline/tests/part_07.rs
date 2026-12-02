@@ -399,7 +399,7 @@ fn verify_mutable_borrow_then_shared_local_reborrow_diagnostic_is_snapshot_stabl
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    let shared: &'a i32 = x\n    discard unique\n    discard shared\n    return 0\n}\n",
+        "fn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    let shared: &'a i32 = x\n    discard unique\n    discard shared\n    return 0\n}\n",
     )
     .expect("source should be written");
 
@@ -436,7 +436,7 @@ fn verify_shared_borrow_then_mutable_local_reborrow_diagnostic_is_snapshot_stabl
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn main() -> i32 {\n    let x: i32 = 1\n    let shared: &'a i32 = x\n    let unique: &'a mut i32 = x\n    discard shared\n    discard unique\n    return 0\n}\n",
+        "fn main() -> i32 {\n    let mut x: i32 = 1\n    let shared: &'a i32 = x\n    let unique: &'a mut i32 = x\n    discard shared\n    discard unique\n    return 0\n}\n",
     )
     .expect("source should be written");
 
@@ -473,7 +473,7 @@ fn verify_mutable_borrow_then_shared_call_reborrow_diagnostic_is_snapshot_stable
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn inspect(v: &'a i32) -> i32 {\n    discard v\n    return 0\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard inspect(x)\n    discard unique\n    return 0\n}\n",
+        "fn inspect(v: &'a i32) -> i32 {\n    discard v\n    return 0\n}\nfn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard inspect(x)\n    discard unique\n    return 0\n}\n",
     )
     .expect("source should be written");
 
@@ -621,7 +621,7 @@ fn verify_mutable_borrow_then_direct_owner_access_diagnostic_is_snapshot_stable(
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard x\n    discard unique\n    return 0\n}\n",
+        "fn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard x\n    discard unique\n    return 0\n}\n",
     )
     .expect("source should be written");
 
@@ -658,7 +658,7 @@ fn verify_mutable_borrow_then_plain_owner_call_access_diagnostic_is_snapshot_sta
     let path = std::env::temp_dir().join(file_name);
     std::fs::write(
         &path,
-        "fn inspect_value(v: i32) -> i32 {\n    return v\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard inspect_value(x)\n    discard unique\n    return 0\n}\n",
+        "fn inspect_value(v: i32) -> i32 {\n    return v\n}\nfn main() -> i32 {\n    let mut x: i32 = 1\n    let unique: &'a mut i32 = x\n    discard inspect_value(x)\n    discard unique\n    return 0\n}\n",
     )
     .expect("source should be written");
 

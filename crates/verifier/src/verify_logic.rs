@@ -786,6 +786,14 @@ fn apply_type_fix_hints(mut diag: Diagnostic, detail: &str) -> Diagnostic {
         diag = diag.with_fix(
             "replace the decode chain with `http.body_json(...)`/`http.body_bind(...)`, then translate the boundary payload into typed domain values before internal use",
         );
+    } else if detail.contains("cannot create mutable borrow from immutable binding `") {
+        diag.help = Some(
+            "mutable borrows require mutable owner storage; shared borrows remain valid from immutable bindings"
+                .to_string(),
+        );
+        diag = diag.with_fix(
+            "declare the owner with `let mut`, or change the callee/binding to use a shared reference",
+        );
     }
     diag
 }
