@@ -334,6 +334,60 @@ fn verify_borrow_then_move_prefers_borrow_region_diagnostic() {
 }
 
 #[test]
+fn verify_borrow_analysis_nested_calls_and_deferred_lifo() {
+    let file_name = format!(
+        "fozzylang-borrow-nested-deferred-{}.fzy",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(file_name);
+    std::fs::write(
+        &path,
+        "fn release(value: *mut u8) -> i32 {\n    free(value)\n    return 7\n}\nfn inspect(value: &'a *mut u8) -> i32 {\n    discard value\n    return 0\n}\nfn main() -> i32 {\n    let p = alloc(32)\n    let alias: &'a *mut u8 = p\n    let result = release(p)\n    discard alias\n    let q = alloc(32)\n    let deferred_alias: &'b *mut u8 = q\n    defer inspect(deferred_alias)\n    defer free(q)\n    return result\n}\n",
+    )
+    .expect("source should be written");
+
+    let output = verify_file(&path).expect("verify should succeed with diagnostics");
+    let nested = output
+        .diagnostic_details
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.message
+                == "function `main` consumes owner `p` via `release(p)` while borrowed reference `alias` is still live"
+        })
+        .expect("nested consuming-call borrow diagnostic should be present");
+    assert_eq!(
+        nested.help.as_deref(),
+        Some("enforce ownership transfer semantics and ensure every allocation is released")
+    );
+    let _ = nested
+        .code
+        .as_deref()
+        .expect("nested consuming-call diagnostic should carry stable code");
+
+    let deferred = output
+        .diagnostic_details
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.message
+                == "function `main` deferred consumption of owner `q` via `free(q)` runs before earlier deferred use of borrowed reference `deferred_alias`"
+        })
+        .expect("deferred LIFO borrow diagnostic should be present");
+    assert_eq!(
+        deferred.help.as_deref(),
+        Some("register owner cleanup before deferred borrow use so LIFO cleanup observes the borrow before freeing its owner, or remove the deferred alias use")
+    );
+    let _ = deferred
+        .code
+        .as_deref()
+        .expect("deferred LIFO diagnostic should carry stable code");
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn verify_mutable_borrow_then_shared_local_reborrow_diagnostic_is_snapshot_stable() {
     let file_name = format!(
         "fozzylang-mut-borrow-shared-reborrow-{}.fzy",

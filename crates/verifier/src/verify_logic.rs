@@ -527,6 +527,10 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
             && violation.contains("while mutable borrowed reference `")
         {
             "use the mutable-borrowed alias directly, or move the owner access after the borrow's last use".to_string()
+        } else if violation.contains("deferred consumption of owner `")
+            && violation.contains("runs before earlier deferred")
+        {
+            "register owner cleanup before deferred borrow use so LIFO cleanup observes the borrow before freeing its owner, or remove the deferred alias use".to_string()
         } else if violation.contains("aliases GpuSlice parameters `") {
             "pass distinct buffer views to each mutable kernel slice parameter, or add explicit readonly/writeonly parameter modes before reusing the same owner".to_string()
         } else if violation.contains("cannot use `gpu.barrier` inside divergent control flow") {

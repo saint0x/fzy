@@ -3574,6 +3574,156 @@ mod tests {
     }
 
     #[test]
+    fn borrow_then_nested_consuming_call_is_rejected_while_alias_is_live() {
+        let source = r#"
+            fn release(value: *mut u8) -> i32 {
+                free(value);
+                return 7;
+            }
+            fn main() -> i32 {
+                let p = alloc(32);
+                let alias: &'a *mut u8 = p;
+                let result = release(p);
+                discard alias;
+                return result;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "consumes owner `p` via `release(p)` while borrowed reference `alias` is still live",
+            )
+        }));
+    }
+
+    #[test]
+    fn shared_borrow_then_nested_mutable_call_is_rejected() {
+        let source = r#"
+            fn mutate(value: &'a mut i32) -> i32 {
+                discard value;
+                return 7;
+            }
+            fn main() -> i32 {
+                let x: i32 = 1;
+                let shared: &'a i32 = x;
+                let result = mutate(x);
+                discard shared;
+                return result;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "creates mutable borrow of owner `x` via `mutate(x)` while shared borrowed reference `shared` is still live",
+            )
+        }));
+    }
+
+    #[test]
+    fn deferred_free_before_earlier_deferred_borrow_use_is_rejected() {
+        let source = r#"
+            fn inspect(value: &'a *mut u8) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn main() -> i32 {
+                let p = alloc(32);
+                let alias: &'a *mut u8 = p;
+                defer inspect(alias);
+                defer free(p);
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "deferred consumption of owner `p` via `free(p)` runs before earlier deferred use of borrowed reference `alias`",
+            )
+        }));
+    }
+
+    #[test]
+    fn deferred_free_before_earlier_direct_deferred_borrow_is_rejected() {
+        let source = r#"
+            fn inspect(value: &'a *mut u8) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn main() -> i32 {
+                let p = alloc(32);
+                defer inspect(p);
+                defer free(p);
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "deferred consumption of owner `p` via `free(p)` runs before earlier deferred access to owner `p`",
+            )
+        }));
+    }
+
+    #[test]
+    fn unsafe_block_deferred_borrow_order_is_checked_at_block_exit() {
+        let source = r#"
+            fn inspect(value: &'a *mut u8) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn main() -> i32 {
+                let p = alloc(32);
+                let alias: &'a *mut u8 = p;
+                unsafe {
+                    defer inspect(alias);
+                    defer free(p);
+                }
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "deferred consumption of owner `p` via `free(p)` runs before earlier deferred use of borrowed reference `alias`",
+            )
+        }));
+    }
+
+    #[test]
+    fn deferred_borrow_use_before_owner_cleanup_is_allowed() {
+        let source = r#"
+            fn inspect(value: &'a *mut u8) -> i32 {
+                discard value;
+                return 0;
+            }
+            fn main() -> i32 {
+                let p = alloc(32);
+                let alias: &'a *mut u8 = p;
+                defer free(p);
+                defer inspect(alias);
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0);
+        assert!(!typed.ownership_violations.iter().any(|detail| {
+            detail.contains("deferred consumption of owner `p`")
+                || detail.contains("consumes owner `p`")
+        }));
+    }
+
+    #[test]
     fn enum_pattern_partial_move_is_rejected() {
         let source = r#"
             enum Pairish { Both(*mut u8, *mut u8), Empty }

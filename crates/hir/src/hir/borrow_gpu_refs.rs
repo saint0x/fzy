@@ -1598,6 +1598,7 @@ pub(crate) fn analyze_live_borrow_block(
     ownership_summaries: &BTreeMap<String, BTreeSet<usize>>,
     violations: &mut Vec<String>,
 ) {
+    let mut registered_defers = Vec::<Expr>::new();
     for (index, stmt) in body.iter().enumerate() {
         let remaining = &body[index + 1..];
         let future_uses_alias = |alias: &str| {
@@ -1607,6 +1608,9 @@ pub(crate) fn analyze_live_borrow_block(
                 || suffix_after_block
                     .iter()
                     .any(|candidate| stmt_uses_ident(candidate, alias))
+                || registered_defers
+                    .iter()
+                    .any(|deferred| expr_uses_ident(deferred, alias))
         };
         for creation in stmt_borrow_creations(function, stmt, bindings, signatures) {
             for (alias, binding) in bindings.iter() {
@@ -1677,6 +1681,31 @@ pub(crate) fn analyze_live_borrow_block(
                 }
             }
         }
+        if let Stmt::Defer(expr) = stmt {
+            for consume in expr_borrow_consumptions(expr, ownership_summaries) {
+                for deferred in &registered_defers {
+                    if expr_uses_ident(deferred, &consume.owner) {
+                        violations.push(format!(
+                            "function `{}` deferred consumption of owner `{}` via `{}` runs before earlier deferred access to owner `{}`",
+                            function.name, consume.owner, consume.via, consume.owner
+                        ));
+                    }
+                }
+                for (alias, binding) in bindings.iter() {
+                    if binding.owner == consume.owner
+                        && registered_defers
+                            .iter()
+                            .any(|deferred| expr_uses_ident(deferred, alias))
+                    {
+                        violations.push(format!(
+                            "function `{}` deferred consumption of owner `{}` via `{}` runs before earlier deferred use of borrowed reference `{}`",
+                            function.name, consume.owner, consume.via, alias
+                        ));
+                    }
+                }
+            }
+            registered_defers.push(expr.clone());
+        }
         match stmt {
             Stmt::Let {
                 name, value, ty, ..
@@ -1720,8 +1749,8 @@ pub(crate) fn analyze_live_borrow_block(
                 else_body,
                 ..
             } => {
-                let mut stitched_suffix = remaining.to_vec();
-                stitched_suffix.extend_from_slice(suffix_after_block);
+                let stitched_suffix =
+                    borrow_analysis_suffix(remaining, suffix_after_block, &registered_defers);
                 let mut then_bindings = bindings.clone();
                 analyze_live_borrow_block(
                     function,
@@ -1744,8 +1773,8 @@ pub(crate) fn analyze_live_borrow_block(
                 );
             }
             Stmt::While { body, .. } | Stmt::Loop { body } | Stmt::ForIn { body, .. } => {
-                let mut stitched_suffix = remaining.to_vec();
-                stitched_suffix.extend_from_slice(suffix_after_block);
+                let stitched_suffix =
+                    borrow_analysis_suffix(remaining, suffix_after_block, &registered_defers);
                 let mut loop_bindings = bindings.clone();
                 analyze_live_borrow_block(
                     function,
@@ -1760,8 +1789,8 @@ pub(crate) fn analyze_live_borrow_block(
             Stmt::For {
                 init, step, body, ..
             } => {
-                let mut stitched_suffix = remaining.to_vec();
-                stitched_suffix.extend_from_slice(suffix_after_block);
+                let stitched_suffix =
+                    borrow_analysis_suffix(remaining, suffix_after_block, &registered_defers);
                 if let Some(init) = init {
                     analyze_live_borrow_block(
                         function,
@@ -1795,9 +1824,34 @@ pub(crate) fn analyze_live_borrow_block(
                     );
                 }
             }
+            Stmt::Expr(Expr::UnsafeBlock { body, .. }) => {
+                let stitched_suffix =
+                    borrow_analysis_suffix(remaining, suffix_after_block, &registered_defers);
+                let mut unsafe_bindings = bindings.clone();
+                analyze_live_borrow_block(
+                    function,
+                    body,
+                    &stitched_suffix,
+                    &mut unsafe_bindings,
+                    signatures,
+                    ownership_summaries,
+                    violations,
+                );
+            }
             _ => {}
         }
     }
+}
+
+pub(crate) fn borrow_analysis_suffix(
+    remaining: &[Stmt],
+    suffix_after_block: &[Stmt],
+    registered_defers: &[Expr],
+) -> Vec<Stmt> {
+    let mut suffix = remaining.to_vec();
+    suffix.extend_from_slice(suffix_after_block);
+    suffix.extend(registered_defers.iter().rev().cloned().map(Stmt::Defer));
+    suffix
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1812,6 +1866,103 @@ pub(crate) struct BorrowCreation {
     via: String,
     mutable: bool,
     alias: Option<String>,
+}
+
+pub(crate) fn stmt_immediate_exprs(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Expr(Expr::UnsafeBlock { .. }) => Vec::new(),
+        Stmt::Let { value, .. }
+        | Stmt::LetPattern { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::CompoundAssign { value, .. }
+        | Stmt::Expr(value)
+        | Stmt::Requires(value)
+        | Stmt::Ensures(value)
+        | Stmt::Return(Some(value)) => vec![value],
+        Stmt::If { condition, .. } | Stmt::While { condition, .. } => vec![condition],
+        Stmt::ForIn { iterable, .. } => vec![iterable],
+        Stmt::For { condition, .. } => condition.iter().collect(),
+        Stmt::Match { scrutinee, arms } => {
+            let mut expressions = vec![scrutinee];
+            for arm in arms {
+                expressions.extend(arm.guard.iter());
+                expressions.push(&arm.value);
+            }
+            expressions
+        }
+        Stmt::Break(Some(value)) => vec![value],
+        Stmt::Defer(_)
+        | Stmt::Return(None)
+        | Stmt::Loop { .. }
+        | Stmt::Break(None)
+        | Stmt::Continue => Vec::new(),
+    }
+}
+
+pub(crate) fn expr_borrow_consumptions(
+    expr: &Expr,
+    ownership_summaries: &BTreeMap<String, BTreeSet<usize>>,
+) -> Vec<BorrowConsume> {
+    struct Collector<'a> {
+        ownership_summaries: &'a BTreeMap<String, BTreeSet<usize>>,
+        consumptions: Vec<BorrowConsume>,
+    }
+
+    impl AstVisitor for Collector<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if !matches!(stmt, Stmt::Defer(_)) {
+                ast::walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Call { callee, args } = expr {
+                collect_call_borrow_consumptions(
+                    callee,
+                    args,
+                    self.ownership_summaries,
+                    &mut self.consumptions,
+                );
+            }
+            if !matches!(expr, Expr::Closure { .. }) {
+                ast::walk_expr(self, expr);
+            }
+        }
+    }
+
+    let mut collector = Collector {
+        ownership_summaries,
+        consumptions: Vec::new(),
+    };
+    collector.visit_expr(expr);
+    collector.consumptions
+}
+
+pub(crate) fn collect_call_borrow_consumptions(
+    callee: &str,
+    args: &[Expr],
+    ownership_summaries: &BTreeMap<String, BTreeSet<usize>>,
+    out: &mut Vec<BorrowConsume>,
+) {
+    let mut consumed_indices = runtime_consumed_param_indices(callee)
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if let Some(consumed) = ownership_summaries.get(callee) {
+        consumed_indices.extend(consumed.iter().copied());
+    }
+    for index in consumed_indices {
+        let Some(owner) = args.get(index).and_then(expr_consumed_binding_name) else {
+            continue;
+        };
+        let consumption = BorrowConsume {
+            owner: owner.to_string(),
+            via: format!("{callee}({owner})"),
+        };
+        if !out.contains(&consumption) {
+            out.push(consumption);
+        }
+    }
 }
 
 pub(crate) fn stmt_borrow_consumptions(
@@ -1840,29 +1991,14 @@ pub(crate) fn stmt_borrow_consumptions(
                 });
             }
         }
-        Stmt::Expr(Expr::Call { callee, args }) => {
-            for index in runtime_consumed_param_indices(callee) {
-                if let Some(owner) = args.get(*index).and_then(expr_consumed_binding_name) {
-                    out.push(BorrowConsume {
-                        owner: owner.to_string(),
-                        via: format!("{callee}({owner})"),
-                    });
-                }
-            }
-            if let Some(consumed) = ownership_summaries.get(callee) {
-                for index in consumed {
-                    if let Some(owner) = args.get(*index).and_then(expr_consumed_binding_name) {
-                        if !out.iter().any(|existing| existing.owner == owner) {
-                            out.push(BorrowConsume {
-                                owner: owner.to_string(),
-                                via: format!("{callee}({owner})"),
-                            });
-                        }
-                    }
-                }
+        _ => {}
+    }
+    for expr in stmt_immediate_exprs(stmt) {
+        for consumption in expr_borrow_consumptions(expr, ownership_summaries) {
+            if !out.contains(&consumption) {
+                out.push(consumption);
             }
         }
-        _ => {}
     }
     out
 }
@@ -1918,41 +2054,88 @@ pub(crate) fn stmt_borrow_creations(
                 });
             }
         }
-        Stmt::Expr(Expr::Call { callee, args }) => {
-            let params = signatures
-                .get(callee.as_str())
-                .map(|function| {
-                    function
-                        .params
-                        .iter()
-                        .map(|param| param.ty.clone())
-                        .collect::<Vec<_>>()
-                })
-                .or_else(|| runtime_call_signature(callee).map(|(params, _)| params));
-            let Some(params) = params else {
-                return out;
-            };
-            for (index, param_ty) in params.iter().enumerate() {
-                let Type::Ref { mutable, .. } = param_ty else {
-                    continue;
-                };
-                let Some(arg) = args.get(index) else {
-                    continue;
-                };
-                let Some(owner) = infer_borrow_owner_name(arg, bindings, signatures) else {
-                    continue;
-                };
-                out.push(BorrowCreation {
-                    via: format!("{callee}({owner})"),
-                    owner,
-                    mutable: *mutable,
-                    alias: None,
-                });
-            }
-        }
         _ => {}
     }
+    for expr in stmt_immediate_exprs(stmt) {
+        collect_expr_borrow_creations(expr, bindings, signatures, &mut out);
+    }
     out
+}
+
+pub(crate) fn collect_expr_borrow_creations(
+    expr: &Expr,
+    bindings: &CowBindings<BorrowBinding>,
+    signatures: &FunctionSignatures<'_>,
+    out: &mut Vec<BorrowCreation>,
+) {
+    struct Collector<'a, 'b> {
+        bindings: &'a CowBindings<BorrowBinding>,
+        signatures: &'a FunctionSignatures<'b>,
+        creations: &'a mut Vec<BorrowCreation>,
+    }
+
+    impl AstVisitor for Collector<'_, '_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if !matches!(stmt, Stmt::Defer(_)) {
+                ast::walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Call { callee, args } = expr {
+                let params = self
+                    .signatures
+                    .get(callee.as_str())
+                    .map(|function| {
+                        function
+                            .params
+                            .iter()
+                            .map(|param| param.ty.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .or_else(|| runtime_call_signature(callee).map(|(params, _)| params));
+                if let Some(params) = params {
+                    for (index, param_ty) in params.iter().enumerate() {
+                        let Type::Ref { mutable, .. } = param_ty else {
+                            continue;
+                        };
+                        let Some(arg) = args.get(index) else {
+                            continue;
+                        };
+                        let Some(owner) =
+                            infer_borrow_owner_name(arg, self.bindings, self.signatures)
+                        else {
+                            continue;
+                        };
+                        let creation = BorrowCreation {
+                            via: format!("{callee}({owner})"),
+                            owner,
+                            mutable: *mutable,
+                            alias: None,
+                        };
+                        if !self.creations.iter().any(|existing| {
+                            existing.owner == creation.owner
+                                && existing.mutable == creation.mutable
+                                && existing.alias == creation.alias
+                                && existing.via == creation.via
+                        }) {
+                            self.creations.push(creation);
+                        }
+                    }
+                }
+            }
+            if !matches!(expr, Expr::Closure { .. }) {
+                ast::walk_expr(self, expr);
+            }
+        }
+    }
+
+    let mut collector = Collector {
+        bindings,
+        signatures,
+        creations: out,
+    };
+    collector.visit_expr(expr);
 }
 
 pub(crate) fn stmt_direct_owner_access_label(
@@ -1963,6 +2146,9 @@ pub(crate) fn stmt_direct_owner_access_label(
     signatures: &FunctionSignatures<'_>,
     ownership_summaries: &BTreeMap<String, BTreeSet<usize>>,
 ) -> Option<String> {
+    if matches!(stmt, Stmt::Defer(_)) {
+        return None;
+    }
     if !stmt_uses_ident(stmt, owner) {
         return None;
     }

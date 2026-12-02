@@ -17,6 +17,8 @@ CHECKS = [
     ("driver", "cross_backend_computed_arrays"),
     ("driver", "cross_backend_array_copies_and_return_snapshots"),
     ("hir", "fixed_array_indexed_writes"),
+    ("driver", "verify_borrow_analysis_nested_calls_and_deferred_lifo"),
+    ("hir", "deferred_"),
     ("driver", "cross_backend_nested_conditional_values"),
     ("driver", "cross_backend_native_workers_overlap_at_a_host_barrier"),
     ("driver", "native_task_runtime_reclaims_workers_and_serializes_group_cancellation"),
