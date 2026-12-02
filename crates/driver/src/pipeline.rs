@@ -120,6 +120,7 @@ struct ClifValue {
 #[derive(Clone)]
 struct ClifFunctionSignature {
     ast_return_type: Option<ast::Type>,
+    array_params: Vec<Option<ClifArrayAbi>>,
     params: Vec<ClifType>,
     ret: Option<ClifType>,
     sret: Option<ClifArrayAbi>,
@@ -208,6 +209,17 @@ where
             function.name.clone(),
             ClifFunctionSignature {
                 ast_return_type: Some(function.return_type.clone()),
+                array_params: function
+                    .params
+                    .iter()
+                    .map(|param| {
+                        if is_extern_c_import_decl(function) {
+                            None
+                        } else {
+                            self::clif::clif_array_abi_from_type(&param.ty)
+                        }
+                    })
+                    .collect(),
                 params: param_tys,
                 ret: ret_ty,
                 sret,

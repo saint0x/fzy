@@ -183,21 +183,24 @@ pub(super) fn clif_emit_call_expr(
             values.push(result_ptr);
             for (index, arg) in args.iter().enumerate() {
                 let target = signature.params.get(index + 1).copied();
-                let mut lowered = if clif_is_extern_c_borrowed_ptr_param(signature, index)
-                    && clif_expr_is_fzy_str(arg, ctx)
-                {
-                    clif_emit_borrowed_str_ptr_arg(builder, ctx, arg, locals, next_var)?
-                } else if target == Some(pointer_sized_clif_type()) {
-                    if let Some(array_ptr) =
-                        clif_emit_array_argument_pointer(builder, ctx, arg, locals, next_var)?
+                let mut lowered =
+                    if let Some(array) = signature.array_params.get(index).copied().flatten() {
+                        clif_snapshot_array_value(builder, ctx, arg, array, locals, next_var)?.1
+                    } else if clif_is_extern_c_borrowed_ptr_param(signature, index)
+                        && clif_expr_is_fzy_str(arg, ctx)
                     {
-                        array_ptr
+                        clif_emit_borrowed_str_ptr_arg(builder, ctx, arg, locals, next_var)?
+                    } else if target == Some(pointer_sized_clif_type()) {
+                        if let Some(array_ptr) =
+                            clif_emit_array_argument_pointer(builder, ctx, arg, locals, next_var)?
+                        {
+                            array_ptr
+                        } else {
+                            clif_emit_expr(builder, ctx, arg, locals, next_var)?
+                        }
                     } else {
                         clif_emit_expr(builder, ctx, arg, locals, next_var)?
-                    }
-                } else {
-                    clif_emit_expr(builder, ctx, arg, locals, next_var)?
-                };
+                    };
                 if let Some(target) = target {
                     lowered = cast_clif_value(builder, lowered, target)?;
                 }
@@ -212,21 +215,24 @@ pub(super) fn clif_emit_call_expr(
         }
         for (index, arg) in args.iter().enumerate() {
             let target = signature.params.get(index).copied();
-            let mut lowered = if clif_is_extern_c_borrowed_ptr_param(signature, index)
-                && clif_expr_is_fzy_str(arg, ctx)
-            {
-                clif_emit_borrowed_str_ptr_arg(builder, ctx, arg, locals, next_var)?
-            } else if target == Some(pointer_sized_clif_type()) {
-                if let Some(array_ptr) =
-                    clif_emit_array_argument_pointer(builder, ctx, arg, locals, next_var)?
+            let mut lowered =
+                if let Some(array) = signature.array_params.get(index).copied().flatten() {
+                    clif_snapshot_array_value(builder, ctx, arg, array, locals, next_var)?.1
+                } else if clif_is_extern_c_borrowed_ptr_param(signature, index)
+                    && clif_expr_is_fzy_str(arg, ctx)
                 {
-                    array_ptr
+                    clif_emit_borrowed_str_ptr_arg(builder, ctx, arg, locals, next_var)?
+                } else if target == Some(pointer_sized_clif_type()) {
+                    if let Some(array_ptr) =
+                        clif_emit_array_argument_pointer(builder, ctx, arg, locals, next_var)?
+                    {
+                        array_ptr
+                    } else {
+                        clif_emit_expr(builder, ctx, arg, locals, next_var)?
+                    }
                 } else {
                     clif_emit_expr(builder, ctx, arg, locals, next_var)?
-                }
-            } else {
-                clif_emit_expr(builder, ctx, arg, locals, next_var)?
-            };
+                };
             if let Some(target) = target {
                 lowered = cast_clif_value(builder, lowered, target)?;
             }

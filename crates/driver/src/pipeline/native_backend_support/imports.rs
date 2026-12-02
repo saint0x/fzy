@@ -40,6 +40,7 @@ pub(crate) fn declare_native_runtime_imports(
             import.callee.to_string(),
             ClifFunctionSignature {
                 ast_return_type: None,
+                array_params: Vec::new(),
                 params,
                 ret,
                 sret: None,
@@ -126,6 +127,7 @@ pub(crate) fn declare_native_runtime_imports(
             callee.to_string(),
             ClifFunctionSignature {
                 ast_return_type: None,
+                array_params: Vec::new(),
                 params,
                 ret,
                 sret: None,
@@ -165,6 +167,7 @@ pub(crate) fn declare_native_data_plane_imports(
             import.callee.to_string(),
             ClifFunctionSignature {
                 ast_return_type: None,
+                array_params: Vec::new(),
                 params: (0..import.arity).map(|_| types::I32).collect(),
                 ret: Some(types::I32),
                 sret: None,

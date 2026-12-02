@@ -109,6 +109,30 @@ pub(crate) struct TypeCheckState<'a> {
     pub(crate) trait_violations: &'a mut Vec<String>,
 }
 
+fn check_array_write_mutability(
+    base: &Expr,
+    base_ty: Option<&Type>,
+    scopes: &SymbolScopes,
+    env: &TypeCheckEnv<'_>,
+    state: &mut TypeCheckState<'_>,
+) {
+    if matches!(base_ty, Some(Type::Array { .. })) {
+        if let Some(root) = expr_root_binding_name(base) {
+            if !scopes.is_mutable(root)
+                && !env.global_mutability.get(root).copied().unwrap_or(false)
+            {
+                record_type_error(
+                    state.errors,
+                    state.type_error_details,
+                    format!(
+                        "indexed assignment to immutable array `{root}`; declare with `let mut`"
+                    ),
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn type_check_stmt(
     stmt: &Stmt,
     scopes: &mut SymbolScopes,
@@ -600,6 +624,7 @@ pub(crate) fn type_check_stmt(
                     }
                 }
             }
+            check_array_write_mutability(&args[0], base_ty.as_ref(), scopes, env, state);
             let index_ty = infer_expr_type(&args[1], scopes, env, state);
             let value_ty = infer_expr_type(&args[2], scopes, env, state);
             if !index_ty.as_ref().is_some_and(is_integer_type) {
@@ -1211,6 +1236,7 @@ pub(crate) fn infer_expr_type(
                         }
                     }
                 }
+                check_array_write_mutability(&args[0], base_ty.as_ref(), scopes, env, state);
                 let index_ty = infer_expr_type(&args[1], scopes, env, state);
                 let value_ty = infer_expr_type(&args[2], scopes, env, state);
                 if !index_ty.as_ref().is_some_and(is_integer_type) {

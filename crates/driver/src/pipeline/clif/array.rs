@@ -267,6 +267,26 @@ pub(crate) fn clif_create_stack_slot_for_array_abi(
     ))
 }
 
+pub(crate) fn clif_snapshot_array_value(
+    builder: &mut FunctionBuilder,
+    ctx: &mut ClifLoweringCtx<'_>,
+    value: &ast::Expr,
+    abi: ClifArrayAbi,
+    locals: &mut HashMap<String, LocalBinding>,
+    next_var: &mut usize,
+) -> Result<(cranelift_codegen::ir::StackSlot, ClifValue)> {
+    let slot = clif_create_stack_slot_for_array_abi(builder, abi);
+    let pointer = builder.ins().stack_addr(pointer_sized_clif_type(), slot, 0);
+    clif_emit_array_expr_to_ptr(builder, ctx, value, pointer, abi, locals, next_var)?;
+    Ok((
+        slot,
+        ClifValue {
+            value: pointer,
+            ty: pointer_sized_clif_type(),
+        },
+    ))
+}
+
 pub(crate) fn clif_copy_array_memory(
     builder: &mut FunctionBuilder,
     src_ptr: cranelift_codegen::ir::Value,
@@ -425,7 +445,14 @@ pub(crate) fn clif_emit_array_expr_to_ptr(
                         values.push(dest_ptr);
                         for (index, arg) in args.iter().enumerate() {
                             let target = signature.params.get(index + 1).copied();
-                            let mut lowered = if target == Some(pointer_sized_clif_type()) {
+                            let mut lowered = if let Some(array) =
+                                signature.array_params.get(index).copied().flatten()
+                            {
+                                clif_snapshot_array_value(
+                                    builder, ctx, arg, array, locals, next_var,
+                                )?
+                                .1
+                            } else if target == Some(pointer_sized_clif_type()) {
                                 if let Some(array_ptr) = clif_emit_array_argument_pointer(
                                     builder, ctx, arg, locals, next_var,
                                 )? {

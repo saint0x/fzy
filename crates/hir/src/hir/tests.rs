@@ -4692,3 +4692,35 @@ fn empty_array_bindings_use_explicit_element_types_and_check_length() {
         );
     }
 }
+
+#[test]
+fn fixed_array_indexed_writes_require_mutable_bindings() {
+    for (source, valid) in [
+        ("fn main() { let values = [1, 2]; values[0] = 7 }", false),
+        ("fn bad(values: [i32; 2]) { values[0] = 7 }", false),
+        (
+            "fn main() { let values = [1, 2]; defer __index_assign(values, 0, 7) }",
+            false,
+        ),
+        ("fn main() { let mut values = [1, 2]; values[0] = 7 }", true),
+        (
+            "fn main() { let mut values = [1, 2]; defer __index_assign(values, 0, 7) }",
+            true,
+        ),
+    ] {
+        let module = parser::parse(source, "array_write_mutability").unwrap();
+        let typed = crate::lower(&module);
+        assert_eq!(
+            typed.type_errors == 0,
+            valid,
+            "{source}: {:?}",
+            typed.type_error_details
+        );
+        if !valid {
+            assert!(typed
+                .type_error_details
+                .iter()
+                .any(|detail| detail.contains("immutable array")));
+        }
+    }
+}

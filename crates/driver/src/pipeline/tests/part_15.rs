@@ -1446,3 +1446,80 @@ fn main() -> i32 {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_backend_array_copies_and_return_snapshots_are_independent() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-array-ownership-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("main.fzy");
+    std::fs::write(
+        &path,
+        r#"
+use core.simd;
+fn consume(input: [i32; 2]) -> i32 {
+    let mut private = input
+    private[0] = 88
+    return private[0]
+}
+fn returned(input: [i32; 2]) -> [i32; 2] {
+    let mut local = input
+    // This is the parser's indexed-write operation, deferred until after
+    // the canonical return-value temporary has captured its value.
+    defer __index_assign(local, 0, 99)
+    return local
+}
+fn branch_return(flag: i32) -> [i32; 2] {
+    let mut local = [31, 32]
+    defer __index_assign(local, 1, 77)
+    return if flag == 1 { local } else { [41, 42] }
+}
+fn main() -> i32 {
+    let mut original = [1, 2]
+    let frozen = original
+    original[0] = 7
+    if frozen[0] != 1 { return 11 }
+    let mut changed = original
+    changed[1] = 9
+    if original[1] != 2 { return 12 }
+    changed = original
+    original[0] = 8
+    if changed[0] != 7 { return 13 }
+    changed = changed
+    if changed[0] != 7 || changed[1] != 2 { return 14 }
+    if consume(original) != 88 || original[0] != 8 { return 15 }
+    let result = returned(original)
+    if result[0] != 8 || result[1] != 2 { return 16 }
+    if branch_return(1)[1] != 32 { return 17 }
+    if branch_return(0)[0] != 41 { return 18 }
+    let mut floats = [1.25, 2.5]
+    let float_copy = floats
+    floats[1] = 3.75
+    if float_copy[1] != 2.5 { return 19 }
+    let mut vectors = [simd.i32x4_splat(1), simd.i32x4_splat(2)]
+    let vector_copy = vectors
+    vectors[1] = simd.i32x4_splat(9)
+    if simd.i32x4_lane2(vector_copy[1]) != 2 { return 20 }
+    let first_pointer: &'a [i32; 2] = original
+    let second_pointer: &'a [i32; 2] = original
+    if first_pointer != second_pointer { return 21 }
+    return 42
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["cranelift", "llvm"] {
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let compiled = compile_file_with_backend(&path, profile, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
+            let output = run_native_output(compiled.output.as_deref().unwrap());
+            assert_eq!(output.status.code(), Some(42), "{backend}: {output:?}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -82,17 +82,62 @@ pub(crate) fn clif_emit_linear_stmts(
                     continue;
                 }
                 if let ast::Expr::Ident(source) = value {
+                    if let Some(
+                        borrowed @ (ast::Type::Ptr { .. }
+                        | ast::Type::Ref { .. }
+                        | ast::Type::Slice(_)),
+                    ) = ty
+                    {
+                        if let Some(pointer) =
+                            clif_emit_array_argument_pointer(builder, ctx, value, locals, next_var)?
+                        {
+                            // Explicit borrowing preserves the source storage, not value-copy semantics.
+                            clif_bind_local(
+                                builder,
+                                locals,
+                                next_var,
+                                name,
+                                pointer.ty,
+                                pointer.value,
+                            );
+                            ctx.derived_local_types
+                                .insert(name.clone(), borrowed.clone());
+                            ctx.array_bindings.remove(name);
+                            continue;
+                        }
+                    }
+
                     if let Some(source_ty) = clif_local_type(ctx, source).cloned() {
                         ctx.derived_local_types.insert(name.clone(), source_ty);
                     }
                     if let Some(binding) = ctx.aggregate_bindings.get(source).cloned() {
                         ctx.aggregate_bindings.insert(name.clone(), binding);
                     }
-                    if let Some(source_bindings) = ctx.array_bindings.get(source).cloned() {
-                        ctx.array_bindings.insert(name.clone(), source_bindings);
-                        if let Some(binding) = locals.get(source).copied() {
-                            locals.insert(name.clone(), binding);
-                        }
+                    let array = ctx
+                        .array_bindings
+                        .get(source)
+                        .map(|binding| ClifArrayAbi {
+                            len: binding.len,
+                            element_ty: binding.element_ty,
+                            element_align: binding.element_stride,
+                            element_stride: binding.element_stride,
+                        })
+                        .or_else(|| {
+                            clif_local_type(ctx, source).and_then(clif_array_abi_from_type)
+                        });
+                    if let Some(abi) = array {
+                        let (stack_slot, pointer) =
+                            clif_snapshot_array_value(builder, ctx, value, abi, locals, next_var)?;
+                        ctx.array_bindings.insert(
+                            name.clone(),
+                            ClifArrayBinding {
+                                stack_slot,
+                                len: abi.len,
+                                element_ty: abi.element_ty,
+                                element_stride: abi.element_stride,
+                            },
+                        );
+                        clif_bind_local(builder, locals, next_var, name, pointer.ty, pointer.value);
                         continue;
                     }
                 }
@@ -242,6 +287,50 @@ pub(crate) fn clif_emit_linear_stmts(
                 clif_emit_let_pattern(builder, ctx, pattern, value, locals, next_var)?;
             }
             ast::Stmt::Assign { target, value } => {
+                if let Some(abi) = ctx
+                    .array_bindings
+                    .get(target)
+                    .map(|binding| ClifArrayAbi {
+                        len: binding.len,
+                        element_ty: binding.element_ty,
+                        element_align: binding.element_stride,
+                        element_stride: binding.element_stride,
+                    })
+                    .or_else(|| clif_local_type(ctx, target).and_then(clif_array_abi_from_type))
+                {
+                    // Snapshot the RHS before overwriting the destination, including self-assignment.
+                    let (slot, snapshot) =
+                        clif_snapshot_array_value(builder, ctx, value, abi, locals, next_var)?;
+                    let destination = if let Some(binding) = ctx.array_bindings.get(target) {
+                        builder
+                            .ins()
+                            .stack_addr(pointer_sized_clif_type(), binding.stack_slot, 0)
+                    } else if let Some(binding) = locals.get(target).copied() {
+                        builder.use_var(binding.var)
+                    } else {
+                        ctx.array_bindings.insert(
+                            target.clone(),
+                            ClifArrayBinding {
+                                stack_slot: slot,
+                                len: abi.len,
+                                element_ty: abi.element_ty,
+                                element_stride: abi.element_stride,
+                            },
+                        );
+                        clif_bind_local(
+                            builder,
+                            locals,
+                            next_var,
+                            target,
+                            snapshot.ty,
+                            snapshot.value,
+                        );
+                        snapshot.value
+                    };
+                    clif_copy_array_memory(builder, snapshot.value, destination, abi);
+                    continue;
+                }
+
                 if let Some(const_value) = eval_const_string_expr(value, &ctx.const_strings) {
                     ctx.const_strings.insert(target.clone(), const_value);
                     ctx.array_bindings.remove(target);
@@ -335,11 +424,30 @@ pub(crate) fn clif_emit_linear_stmts(
                     if let Some(binding) = ctx.aggregate_bindings.get(source).cloned() {
                         ctx.aggregate_bindings.insert(target.clone(), binding);
                     }
-                    if let Some(source_bindings) = ctx.array_bindings.get(source).cloned() {
-                        ctx.array_bindings.insert(target.clone(), source_bindings);
-                        if let Some(binding) = locals.get(source).copied() {
-                            locals.insert(target.clone(), binding);
-                        }
+                    if let Some(binding) = ctx.array_bindings.get(source).cloned() {
+                        let abi = ClifArrayAbi {
+                            len: binding.len,
+                            element_ty: binding.element_ty,
+                            element_align: binding.element_stride,
+                            element_stride: binding.element_stride,
+                        };
+                        let (stack_slot, pointer) =
+                            clif_snapshot_array_value(builder, ctx, value, abi, locals, next_var)?;
+                        ctx.array_bindings.insert(
+                            target.clone(),
+                            ClifArrayBinding {
+                                stack_slot,
+                                ..binding
+                            },
+                        );
+                        clif_bind_local(
+                            builder,
+                            locals,
+                            next_var,
+                            target,
+                            pointer.ty,
+                            pointer.value,
+                        );
                         continue;
                     }
                 }

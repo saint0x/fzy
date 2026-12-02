@@ -13,7 +13,7 @@ pub(crate) fn llvm_emit_linear_stmts(
                 name,
                 value,
                 mutable,
-                ..
+                ty,
             } => {
                 if !*mutable {
                     if let Some(const_value) = eval_const_string_expr(value, &ctx.const_strings) {
@@ -60,14 +60,49 @@ pub(crate) fn llvm_emit_linear_stmts(
                     continue;
                 }
                 if let ast::Expr::Ident(source) = value {
+                    if let Some(
+                        borrowed @ (ast::Type::Ptr { .. }
+                        | ast::Type::Ref { .. }
+                        | ast::Type::Slice(_)),
+                    ) = ty
+                    {
+                        if let Some(binding) = ctx.array_slots.get(source).cloned() {
+                            let pointer = ctx.value();
+                            let integer = ctx.value();
+                            let slot = format!("%slot_array_borrow_{}", ctx.next_value);
+                            ctx.next_value += 1;
+                            let target_ty = llvm_ir_type_for_ast_type(borrowed);
+                            ctx.declare_alloca(&slot, &target_ty);
+                            ctx.code.push_str(&format!("  {pointer} = getelementptr inbounds [{} x {}], ptr {}, i32 0, i64 0\n  {integer} = ptrtoint ptr {pointer} to {target_ty}\n  store {target_ty} {integer}, ptr {slot}\n", binding.len, binding.element_ty, binding.storage));
+                            ctx.local_types.insert(name.clone(), borrowed.clone());
+                            ctx.slots.insert(name.clone(), slot);
+                            ctx.slot_tys.insert(name.clone(), target_ty);
+                            ctx.array_slots.remove(name);
+                            ctx.direct_values.remove(name);
+                            continue;
+                        }
+                    }
+
                     if let Some(source_ty) = ctx.local_types.get(source).cloned() {
                         ctx.local_types.insert(name.clone(), source_ty);
                     }
                     if let Some(binding) = ctx.aggregate_bindings.get(source).cloned() {
                         ctx.aggregate_bindings.insert(name.clone(), binding);
                     }
-                    if let Some(source_binding) = ctx.array_slots.get(source).cloned() {
-                        ctx.array_slots.insert(name.clone(), source_binding);
+                    if let Some(mut binding) = ctx.array_slots.get(source).cloned() {
+                        let ty = format!("[{} x {}]", binding.len, binding.element_ty);
+                        let loaded = ctx.value();
+                        let slot = format!("%slot_array_copy_{}", ctx.next_value);
+                        ctx.next_value += 1;
+                        ctx.declare_alloca(&slot, &ty);
+                        ctx.code.push_str(&format!(
+                            "  {loaded} = load {ty}, ptr {}\n  store {ty} {loaded}, ptr {slot}\n",
+                            binding.storage
+                        ));
+                        binding.storage = slot.clone();
+                        ctx.slots.insert(name.clone(), slot);
+                        ctx.slot_tys.insert(name.clone(), ty);
+                        ctx.array_slots.insert(name.clone(), binding);
                         ctx.direct_values.remove(name);
                         continue;
                     }
@@ -226,6 +261,18 @@ pub(crate) fn llvm_emit_linear_stmts(
                 llvm_emit_let_pattern(pattern, value, ctx, string_literal_ids, task_ref_ids)?;
             }
             ast::Stmt::Assign { target, value } => {
+                if let Some(binding) = ctx.array_slots.get(target).cloned() {
+                    let ty = format!("[{} x {}]", binding.len, binding.element_ty);
+                    let value =
+                        llvm_emit_expr_as(value, ctx, string_literal_ids, task_ref_ids, &ty)?;
+                    ctx.code.push_str(&format!(
+                        "  store {ty} {}, ptr {}\n",
+                        value.value, binding.storage
+                    ));
+                    ctx.direct_values.remove(target);
+                    continue;
+                }
+
                 ctx.const_strings.remove(target);
                 if let ast::Expr::ArrayLiteral(items) = value {
                     let storage = format!("%slot_{}_arr_{}", target, ctx.next_value);
@@ -267,10 +314,6 @@ pub(crate) fn llvm_emit_linear_stmts(
                     }
                     if let Some(binding) = ctx.aggregate_bindings.get(source).cloned() {
                         ctx.aggregate_bindings.insert(target.clone(), binding);
-                    }
-                    if let Some(source_binding) = ctx.array_slots.get(source).cloned() {
-                        ctx.array_slots.insert(target.clone(), source_binding);
-                        continue;
                     }
                 }
                 let rendered_value = llvm_emit_expr(value, ctx, string_literal_ids, task_ref_ids)?;
