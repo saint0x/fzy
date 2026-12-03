@@ -3567,6 +3567,109 @@ mod tests {
     }
 
     #[test]
+    fn reference_reassignment_releases_the_old_owner_and_tracks_the_new_owner() {
+        let source = r#"
+            fn main() -> i32 {
+                let mut old_owner: i32 = 1;
+                let mut new_owner: i32 = 2;
+                let mut alias: &'a mut i32 = old_owner;
+                alias = new_owner;
+                discard old_owner;
+                discard new_owner;
+                discard alias;
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(!typed.ownership_violations.iter().any(|detail| {
+            detail.contains("accesses owner `old_owner`")
+                || detail.contains("consumes owner `old_owner`")
+        }));
+        assert!(typed.ownership_violations.iter().any(|detail| {
+            detail.contains(
+                "accesses owner `new_owner` via `new_owner` while mutable borrowed reference `alias` is still live",
+            )
+        }));
+    }
+
+    #[test]
+    fn shared_reference_reassignment_is_not_an_owner_move() {
+        let source = r#"
+            fn main() -> i32 {
+                let first_owner: i32 = 1;
+                let second_owner: i32 = 2;
+                let first: &'a i32 = second_owner;
+                let mut slot: &'a i32 = first_owner;
+                slot = second_owner;
+                discard first;
+                discard slot;
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(
+            typed.ownership_violations.is_empty(),
+            "{:?}",
+            typed.ownership_violations
+        );
+    }
+
+    #[test]
+    fn conditional_reference_reassignment_tracks_every_possible_owner() {
+        let source = r#"
+            fn main() -> i32 {
+                let mut old_owner: i32 = 1;
+                let mut new_owner: i32 = 2;
+                let mut alias: &'a mut i32 = old_owner;
+                if true {
+                    alias = new_owner;
+                }
+                discard old_owner;
+                discard new_owner;
+                discard alias;
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        for owner in ["old_owner", "new_owner"] {
+            assert!(typed.ownership_violations.iter().any(|detail| {
+                detail.contains(&format!(
+                    "accesses owner `{owner}` via `{owner}` while mutable borrowed reference `alias` is still live"
+                ))
+            }), "missing conservative live-borrow diagnostic for {owner}: {:?}", typed.ownership_violations);
+        }
+    }
+
+    #[test]
+    fn mutable_reference_reassignment_rejects_immutable_owner_storage() {
+        let source = r#"
+            fn main() -> i32 {
+                let mut mutable_owner: i32 = 1;
+                let immutable_owner: i32 = 2;
+                let mut alias: &'a mut i32 = mutable_owner;
+                alias = immutable_owner;
+                discard alias;
+                return 0;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.type_error_details.iter().any(|detail| {
+            detail.contains("cannot create mutable borrow from immutable binding `immutable_owner`")
+        }));
+        assert!(!typed
+            .type_error_details
+            .iter()
+            .any(|detail| detail.contains("assignment type mismatch for `alias`")));
+    }
+
+    #[test]
     fn if_expression_reference_flow_still_validates_return_lifetimes() {
         let source = r#"
             fn relay(flag: i32, a: &'a i32, b: &'b i32) -> &'a i32 {

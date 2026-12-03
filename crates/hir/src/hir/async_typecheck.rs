@@ -310,7 +310,7 @@ pub(crate) fn type_check_stmt(
                 check_mutable_borrow_source(expected, actual, value, scopes, env, state);
             }
             if let (Some(target_ty), Some(value_ty)) = (target_ty, value_ty) {
-                if !type_compatible(&target_ty, &value_ty) {
+                if !expr_type_compatible(&target_ty, &value_ty, value) {
                     record_type_error(
                         state.errors,
                         state.type_error_details,

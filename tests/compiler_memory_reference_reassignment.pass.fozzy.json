@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "compiler-memory-reference-reassignment-pass",
+  "steps": [
+    {
+      "type": "proc_when",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/reference_reassignment/run.py"
+      ],
+      "exit_code": 0,
+      "stdout": "compiler-memory-reference-reassignment-ok\n",
+      "stderr": "",
+      "times": 1
+    },
+    {
+      "type": "proc_spawn",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/reference_reassignment/run.py"
+      ],
+      "expect_exit": 0,
+      "expect_stdout": "compiler-memory-reference-reassignment-ok\n"
+    }
+  ]
+}

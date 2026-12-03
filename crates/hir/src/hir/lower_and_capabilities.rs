@@ -1746,8 +1746,25 @@ pub(crate) fn runtime_handle_contract_is_not_async_stable(ty: &Type) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BorrowBinding {
-    pub(crate) owner: String,
+    pub(crate) owners: BTreeSet<String>,
     pub(crate) mutable: bool,
+}
+
+impl BorrowBinding {
+    pub(crate) fn single(owner: impl Into<String>, mutable: bool) -> Self {
+        Self {
+            owners: BTreeSet::from([owner.into()]),
+            mutable,
+        }
+    }
+
+    pub(crate) fn deterministic_owner(&self) -> Option<String> {
+        if self.owners.len() == 1 {
+            self.owners.iter().next().cloned()
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) type FunctionSignatures<'a> = BTreeMap<&'a str, &'a TypedFunction>;

@@ -38,10 +38,7 @@ pub(crate) fn analyze_gpu_kernel_contracts(functions: &[TypedFunction]) -> Vec<S
             {
                 bindings.insert(
                     param.name.clone(),
-                    BorrowBinding {
-                        owner: param.name.clone(),
-                        mutable: true,
-                    },
+                    BorrowBinding::single(param.name.clone(), true),
                 );
             }
         }
@@ -888,10 +885,7 @@ pub(crate) fn build_gpu_slice_access_summaries(
                 .map(|param| {
                     (
                         param.name.clone(),
-                        BorrowBinding {
-                            owner: param.name.clone(),
-                            mutable: true,
-                        },
+                        BorrowBinding::single(param.name.clone(), true),
                     )
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -1617,7 +1611,7 @@ pub(crate) fn analyze_live_borrow_block(
                 if creation.alias.as_deref() == Some(alias.as_str()) {
                     continue;
                 }
-                if binding.owner != creation.owner
+                if !binding.owners.contains(&creation.owner)
                     || !future_uses_alias(alias)
                     || !(binding.mutable || creation.mutable)
                 {
@@ -1657,23 +1651,25 @@ pub(crate) fn analyze_live_borrow_block(
             if !binding.mutable || !future_uses_alias(alias) {
                 continue;
             }
-            if let Some(access) = stmt_direct_owner_access_label(
-                function,
-                stmt,
-                &binding.owner,
-                bindings,
-                signatures,
-                ownership_summaries,
-            ) {
-                violations.push(format!(
-                    "function `{}` accesses owner `{}` via `{}` while mutable borrowed reference `{}` is still live",
-                    function.name, binding.owner, access, alias
-                ));
+            for owner in &binding.owners {
+                if let Some(access) = stmt_direct_owner_access_label(
+                    function,
+                    stmt,
+                    owner,
+                    bindings,
+                    signatures,
+                    ownership_summaries,
+                ) {
+                    violations.push(format!(
+                        "function `{}` accesses owner `{}` via `{}` while mutable borrowed reference `{}` is still live",
+                        function.name, owner, access, alias
+                    ));
+                }
             }
         }
-        for consume in stmt_borrow_consumptions(stmt, ownership_summaries) {
+        for consume in stmt_borrow_consumptions(function, stmt, ownership_summaries) {
             for (alias, binding) in bindings.iter() {
-                if binding.owner == consume.owner && future_uses_alias(alias) {
+                if binding.owners.contains(&consume.owner) && future_uses_alias(alias) {
                     violations.push(format!(
                         "function `{}` consumes owner `{}` via `{}` while borrowed reference `{}` is still live",
                         function.name, consume.owner, consume.via, alias
@@ -1692,7 +1688,7 @@ pub(crate) fn analyze_live_borrow_block(
                     }
                 }
                 for (alias, binding) in bindings.iter() {
-                    if binding.owner == consume.owner
+                    if binding.owners.contains(&consume.owner)
                         && registered_defers
                             .iter()
                             .any(|deferred| expr_uses_ident(deferred, alias))
@@ -1771,6 +1767,7 @@ pub(crate) fn analyze_live_borrow_block(
                     ownership_summaries,
                     violations,
                 );
+                *bindings = merge_borrow_bindings(&[then_bindings, else_bindings]);
             }
             Stmt::While { body, .. } | Stmt::Loop { body } | Stmt::ForIn { body, .. } => {
                 let stitched_suffix =
@@ -1785,6 +1782,7 @@ pub(crate) fn analyze_live_borrow_block(
                     ownership_summaries,
                     violations,
                 );
+                *bindings = merge_borrow_bindings(&[bindings.clone(), loop_bindings]);
             }
             Stmt::For {
                 init, step, body, ..
@@ -1802,7 +1800,8 @@ pub(crate) fn analyze_live_borrow_block(
                         violations,
                     );
                 }
-                let mut loop_bindings = bindings.clone();
+                let loop_entry = bindings.clone();
+                let mut loop_bindings = loop_entry.clone();
                 analyze_live_borrow_block(
                     function,
                     body,
@@ -1817,12 +1816,13 @@ pub(crate) fn analyze_live_borrow_block(
                         function,
                         std::slice::from_ref(step.as_ref()),
                         &stitched_suffix,
-                        bindings,
+                        &mut loop_bindings,
                         signatures,
                         ownership_summaries,
                         violations,
                     );
                 }
+                *bindings = merge_borrow_bindings(&[loop_entry, loop_bindings]);
             }
             Stmt::Expr(Expr::UnsafeBlock { body, .. }) => {
                 let stitched_suffix =
@@ -1837,10 +1837,33 @@ pub(crate) fn analyze_live_borrow_block(
                     ownership_summaries,
                     violations,
                 );
+                *bindings = unsafe_bindings;
             }
             _ => {}
         }
     }
+}
+
+pub(crate) fn merge_borrow_bindings(
+    branches: &[CowBindings<BorrowBinding>],
+) -> CowBindings<BorrowBinding> {
+    let mut merged = CowBindings::default();
+    let names = branches
+        .iter()
+        .flat_map(|branch| branch.keys().cloned())
+        .collect::<BTreeSet<_>>();
+    for name in names {
+        let mut owners = BTreeSet::new();
+        let mut mutable = false;
+        for binding in branches.iter().filter_map(|branch| branch.get(&name)) {
+            owners.extend(binding.owners.iter().cloned());
+            mutable |= binding.mutable;
+        }
+        if !owners.is_empty() {
+            merged.insert(name, BorrowBinding { owners, mutable });
+        }
+    }
+    merged
 }
 
 pub(crate) fn borrow_analysis_suffix(
@@ -1966,6 +1989,7 @@ pub(crate) fn collect_call_borrow_consumptions(
 }
 
 pub(crate) fn stmt_borrow_consumptions(
+    function: &TypedFunction,
     stmt: &Stmt,
     ownership_summaries: &BTreeMap<String, BTreeSet<usize>>,
 ) -> Vec<BorrowConsume> {
@@ -1974,7 +1998,8 @@ pub(crate) fn stmt_borrow_consumptions(
         Stmt::Let {
             name, value, ty, ..
         } => {
-            if !matches!(ty.as_ref(), Some(Type::Ref { .. })) {
+            let binding_ty = ty.as_ref().or_else(|| function.local_types.get(name));
+            if !matches!(binding_ty, Some(Type::Ref { .. })) {
                 if let Expr::Ident(from) = value {
                     out.push(BorrowConsume {
                         owner: from.clone(),
@@ -1983,14 +2008,31 @@ pub(crate) fn stmt_borrow_consumptions(
                 }
             }
         }
-        Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => {
-            if let Expr::Ident(from) = value {
-                out.push(BorrowConsume {
-                    owner: from.clone(),
-                    via: format!("{target} = {from}"),
-                });
+        Stmt::Assign { target, value } => {
+            let target_ty = function.local_types.get(target).or_else(|| {
+                function
+                    .params
+                    .iter()
+                    .find(|param| param.name == *target)
+                    .map(|param| &param.ty)
+            });
+            if !matches!(target_ty, Some(Type::Ref { .. })) {
+                if let Expr::Ident(from) = value {
+                    out.push(BorrowConsume {
+                        owner: from.clone(),
+                        via: format!("{target} = {from}"),
+                    });
+                }
             }
         }
+        Stmt::CompoundAssign {
+            target,
+            value: Expr::Ident(from),
+            ..
+        } => out.push(BorrowConsume {
+            owner: from.clone(),
+            via: format!("{target} = {from}"),
+        }),
         _ => {}
     }
     for expr in stmt_immediate_exprs(stmt) {
@@ -2027,12 +2069,12 @@ pub(crate) fn stmt_borrow_creations(
             if let Some(binding) =
                 infer_borrow_binding_from_expr(value, explicit_ty, bindings, signatures)
             {
-                out.push(BorrowCreation {
-                    owner: binding.owner,
+                out.extend(binding.owners.into_iter().map(|owner| BorrowCreation {
+                    owner,
                     via: format!("let {name} = {}", borrow_creation_expr_label(value)),
                     mutable: binding.mutable,
                     alias: Some(name.clone()),
-                });
+                }));
             }
         }
         Stmt::Assign { target, value } => {
@@ -2046,12 +2088,12 @@ pub(crate) fn stmt_borrow_creations(
             if let Some(binding) =
                 infer_borrow_binding_from_expr(value, explicit_ty, bindings, signatures)
             {
-                out.push(BorrowCreation {
-                    owner: binding.owner,
+                out.extend(binding.owners.into_iter().map(|owner| BorrowCreation {
+                    owner,
                     via: format!("{target} = {}", borrow_creation_expr_label(value)),
                     mutable: binding.mutable,
                     alias: Some(target.clone()),
-                });
+                }));
             }
         }
         _ => {}
@@ -2102,24 +2144,26 @@ pub(crate) fn collect_expr_borrow_creations(
                         let Some(arg) = args.get(index) else {
                             continue;
                         };
-                        let Some(owner) =
-                            infer_borrow_owner_name(arg, self.bindings, self.signatures)
+                        let Some(owners) =
+                            infer_borrow_owner_names(arg, self.bindings, self.signatures)
                         else {
                             continue;
                         };
-                        let creation = BorrowCreation {
-                            via: format!("{callee}({owner})"),
-                            owner,
-                            mutable: *mutable,
-                            alias: None,
-                        };
-                        if !self.creations.iter().any(|existing| {
-                            existing.owner == creation.owner
-                                && existing.mutable == creation.mutable
-                                && existing.alias == creation.alias
-                                && existing.via == creation.via
-                        }) {
-                            self.creations.push(creation);
+                        for owner in owners {
+                            let creation = BorrowCreation {
+                                via: format!("{callee}({owner})"),
+                                owner,
+                                mutable: *mutable,
+                                alias: None,
+                            };
+                            if !self.creations.iter().any(|existing| {
+                                existing.owner == creation.owner
+                                    && existing.mutable == creation.mutable
+                                    && existing.alias == creation.alias
+                                    && existing.via == creation.via
+                            }) {
+                                self.creations.push(creation);
+                            }
                         }
                     }
                 }
@@ -2152,7 +2196,7 @@ pub(crate) fn stmt_direct_owner_access_label(
     if !stmt_uses_ident(stmt, owner) {
         return None;
     }
-    if stmt_borrow_consumptions(stmt, ownership_summaries)
+    if stmt_borrow_consumptions(function, stmt, ownership_summaries)
         .iter()
         .any(|consume| consume.owner == owner)
     {
@@ -2222,18 +2266,15 @@ pub(crate) fn infer_borrow_binding_from_expr(
 ) -> Option<BorrowBinding> {
     match explicit_ty? {
         Type::Ref { mutable, .. } => {
-            infer_borrow_owner_name(value, bindings, signatures).map(|owner| BorrowBinding {
-                owner,
+            infer_borrow_owner_names(value, bindings, signatures).map(|owners| BorrowBinding {
+                owners,
                 mutable: *mutable,
             })
         }
         Type::Named { name, args } if name == "GpuSlice" && args.len() == 1 => {
             infer_gpu_slice_owner_name_borrowed(value, bindings, signatures).map(|owner| {
-                BorrowBinding {
-                    owner,
-                    // Until readonly/writeonly qualifiers land, treat live GPU slices as mutable views.
-                    mutable: true,
-                }
+                // Until readonly/writeonly qualifiers land, treat live GPU slices as mutable views.
+                BorrowBinding::single(owner, true)
             })
         }
         _ => None,
@@ -2248,34 +2289,29 @@ pub(crate) fn infer_borrow_binding_from_expr_owned(
 ) -> Option<BorrowBinding> {
     match explicit_ty? {
         Type::Ref { mutable, .. } => infer_borrow_owner_name_owned(value, bindings, signatures)
-            .map(|owner| BorrowBinding {
-                owner,
-                mutable: *mutable,
-            }),
+            .map(|owner| BorrowBinding::single(owner, *mutable)),
         Type::Named { name, args } if name == "GpuSlice" && args.len() == 1 => {
-            infer_gpu_slice_owner_name(value, bindings, signatures).map(|owner| BorrowBinding {
-                owner,
-                mutable: true,
-            })
+            infer_gpu_slice_owner_name(value, bindings, signatures)
+                .map(|owner| BorrowBinding::single(owner, true))
         }
         _ => None,
     }
 }
 
-pub(crate) fn infer_borrow_owner_name(
+pub(crate) fn infer_borrow_owner_names(
     expr: &Expr,
     bindings: &CowBindings<BorrowBinding>,
     signatures: &FunctionSignatures<'_>,
-) -> Option<String> {
+) -> Option<BTreeSet<String>> {
     match expr {
         Expr::Ident(name) => Some(
             bindings
                 .get(name)
-                .map(|binding| binding.owner.clone())
-                .unwrap_or_else(|| name.clone()),
+                .map(|binding| binding.owners.clone())
+                .unwrap_or_else(|| BTreeSet::from([name.clone()])),
         ),
         Expr::Group(inner) | Expr::FieldAccess { base: inner, .. } => {
-            infer_borrow_owner_name(inner, bindings, signatures)
+            infer_borrow_owner_names(inner, bindings, signatures)
         }
         Expr::Call { callee, args } => signatures.get(callee.as_str()).and_then(|function| {
             let Type::Ref {
@@ -2285,52 +2321,36 @@ pub(crate) fn infer_borrow_owner_name(
             else {
                 return None;
             };
-            let matching = function
-                .params
-                .iter()
-                .enumerate()
-                .filter_map(|(index, param)| match &param.ty {
+            let mut owners = BTreeSet::new();
+            for (index, param) in function.params.iter().enumerate() {
+                let matching_arg = match &param.ty {
                     Type::Ref {
                         lifetime: Some(param_lifetime),
                         ..
                     } if param_lifetime == return_lifetime => args.get(index),
                     _ => None,
-                })
-                .filter_map(|arg| infer_borrow_owner_name(arg, bindings, signatures))
-                .collect::<Vec<_>>();
-            if matching.is_empty() {
-                None
-            } else if matching.windows(2).all(|window| window[0] == window[1]) {
-                matching.first().cloned()
-            } else {
-                None
+                };
+                if let Some(arg) = matching_arg {
+                    owners.extend(infer_borrow_owner_names(arg, bindings, signatures)?);
+                }
             }
+            (!owners.is_empty()).then_some(owners)
         }),
         Expr::If {
             then_expr,
             else_expr,
             ..
         } => {
-            let then_owner = infer_borrow_owner_name(then_expr, bindings, signatures);
-            let else_owner = infer_borrow_owner_name(else_expr, bindings, signatures);
-            if then_owner == else_owner {
-                then_owner
-            } else {
-                None
-            }
+            let mut owners = infer_borrow_owner_names(then_expr, bindings, signatures)?;
+            owners.extend(infer_borrow_owner_names(else_expr, bindings, signatures)?);
+            Some(owners)
         }
         Expr::Match { arms, .. } => {
-            let owners = arms
-                .iter()
-                .filter_map(|arm| infer_borrow_owner_name(&arm.value, bindings, signatures))
-                .collect::<Vec<_>>();
-            if owners.is_empty() {
-                None
-            } else if owners.windows(2).all(|window| window[0] == window[1]) {
-                owners.first().cloned()
-            } else {
-                None
+            let mut owners = BTreeSet::new();
+            for arm in arms {
+                owners.extend(infer_borrow_owner_names(&arm.value, bindings, signatures)?);
             }
+            (!owners.is_empty()).then_some(owners)
         }
         _ => None,
     }
@@ -2345,7 +2365,7 @@ pub(crate) fn infer_borrow_owner_name_owned(
         Expr::Ident(name) => Some(
             bindings
                 .get(name)
-                .map(|binding| binding.owner.clone())
+                .and_then(BorrowBinding::deterministic_owner)
                 .unwrap_or_else(|| name.clone()),
         ),
         Expr::Group(inner) | Expr::FieldAccess { base: inner, .. } => {
@@ -2419,7 +2439,7 @@ pub(crate) fn infer_gpu_slice_owner_name_borrowed(
         Expr::Ident(name) => Some(
             bindings
                 .get(name)
-                .map(|binding| binding.owner.clone())
+                .and_then(BorrowBinding::deterministic_owner)
                 .unwrap_or_else(|| name.clone()),
         ),
         Expr::Group(inner) | Expr::FieldAccess { base: inner, .. } => {
@@ -2486,7 +2506,7 @@ pub(crate) fn infer_gpu_slice_owner_name(
         Expr::Ident(name) => Some(
             bindings
                 .get(name)
-                .map(|binding| binding.owner.clone())
+                .and_then(BorrowBinding::deterministic_owner)
                 .unwrap_or_else(|| name.clone()),
         ),
         Expr::Group(inner) | Expr::FieldAccess { base: inner, .. } => {
