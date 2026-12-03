@@ -611,7 +611,15 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
         ));
     }
     for violation in &module.reference_lifetime_violations {
-        let help = if violation.contains("returns reference expression with mismatched lifetime") {
+        let help = if violation.contains("returns closure")
+            && violation.contains("capturing borrowed reference `")
+        {
+            "return an owned capture, invoke the closure before the borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape".to_string()
+        } else if violation.contains("returns closure")
+            && violation.contains("capturing mutable borrowed reference `")
+        {
+            "return an owned capture, invoke the closure before the mutable borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape".to_string()
+        } else if violation.contains("returns reference expression with mismatched lifetime") {
             "return the reference tied to the declared output lifetime on every path, or return an owned value instead".to_string()
         } else if violation
             .contains("returns reference expression without a statically traced lifetime source")

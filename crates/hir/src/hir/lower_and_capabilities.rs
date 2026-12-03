@@ -1628,6 +1628,7 @@ pub(crate) fn analyze_reference_lifetimes(functions: &[TypedFunction]) -> Vec<St
         .map(|function| (function.name.as_str(), function))
         .collect::<FunctionSignatures<'_>>();
     for function in functions {
+        violations.extend(analyze_returned_closure_borrows(function, &signatures));
         let has_await = function_body_has_await(&function.body);
         let mut ref_bindings = CowBindings::<(Option<String>, bool)>::default();
         for param in &function.params {

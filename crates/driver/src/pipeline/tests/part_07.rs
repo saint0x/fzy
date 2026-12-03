@@ -727,6 +727,44 @@ fn verify_reference_lifetime_relay_diagnostic_is_snapshot_stable() {
 }
 
 #[test]
+fn verify_returned_closure_borrow_escape_diagnostic_is_snapshot_stable() {
+    let file_name = format!(
+        "fozzylang-returned-closure-borrow-escape-{}.fzy",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(file_name);
+    std::fs::write(
+        &path,
+        "fn observe(v: &'a i32) -> i32 {\n    discard v\n    return 1\n}\nfn make(v: &'a i32) -> fn(i32) -> i32 {\n    let callback = |offset: i32| observe(v) + offset\n    return callback\n}\nfn main() -> i32 {\n    return 0\n}\n",
+    )
+    .expect("source should be written");
+
+    let output = verify_file(&path).expect("verify should succeed with diagnostics");
+    let diagnostic = output
+        .diagnostic_details
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.message.contains(
+                "returns closure `callback` capturing borrowed reference `v` outside its defining lifetime",
+            )
+        })
+        .expect("returned closure borrow escape diagnostic should be present");
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("return an owned capture, invoke the closure before the borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape")
+    );
+    let _ = diagnostic
+        .code
+        .as_deref()
+        .expect("returned closure borrow escape diagnostic should carry stable code");
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn verify_assignment_shaped_reference_lifetime_diagnostic_is_snapshot_stable() {
     let file_name = format!(
         "fozzylang-reference-lifetime-assignment-{}.fzy",

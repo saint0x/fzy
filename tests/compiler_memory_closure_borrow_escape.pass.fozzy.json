@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "compiler-memory-closure-borrow-escape-pass",
+  "steps": [
+    {
+      "type": "proc_when",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/closure_borrow_escape/run.py"
+      ],
+      "exit_code": 0,
+      "stdout": "compiler-memory-closure-borrow-escape-ok\n",
+      "stderr": "",
+      "times": 1
+    },
+    {
+      "type": "proc_spawn",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/closure_borrow_escape/run.py"
+      ],
+      "expect_exit": 0,
+      "expect_stdout": "compiler-memory-closure-borrow-escape-ok\n"
+    }
+  ]
+}

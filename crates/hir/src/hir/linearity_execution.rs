@@ -236,7 +236,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     if let Some(closure_expr) =
                         resolve_spawn_closure_expr(task_fn, closure_bindings)
                     {
-                        let captures = collect_spawn_closure_captures(closure_expr, binding_types);
+                        let captures = collect_closure_captures(closure_expr, binding_types);
                         for capture in captures {
                             let Some(ty) = binding_types.get(&capture) else {
                                 continue;
@@ -604,7 +604,924 @@ pub(crate) fn record_closure_binding(
     }
 }
 
-pub(crate) fn collect_spawn_closure_captures(
+type ClosureFlow = BTreeMap<String, Vec<Expr>>;
+
+pub(crate) fn analyze_returned_closure_borrows(
+    function: &TypedFunction,
+    signatures: &FunctionSignatures<'_>,
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut binding_types = function.local_types.clone();
+    for param in &function.params {
+        binding_types.insert(param.name.clone(), param.ty.clone());
+    }
+    let mut closure_flow = ClosureFlow::new();
+    analyze_returned_closure_borrow_block(
+        &function.body,
+        function,
+        &binding_types,
+        signatures,
+        &mut closure_flow,
+        &mut violations,
+    );
+    violations
+}
+
+fn analyze_returned_closure_borrow_block(
+    body: &[Stmt],
+    function: &TypedFunction,
+    binding_types: &BTreeMap<String, Type>,
+    signatures: &FunctionSignatures<'_>,
+    closure_flow: &mut ClosureFlow,
+    violations: &mut Vec<String>,
+) -> bool {
+    for stmt in body {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                analyze_nested_closure_returns(
+                    value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                update_closure_flow_binding(name, value, closure_flow);
+            }
+            Stmt::Assign { target, value } => {
+                analyze_nested_closure_returns(
+                    value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                update_closure_flow_binding(target, value, closure_flow);
+            }
+            Stmt::Return(Some(value)) => {
+                check_returned_closure_value(
+                    value,
+                    None,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    &mut BTreeSet::new(),
+                );
+                return false;
+            }
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                analyze_nested_closure_returns(
+                    condition,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                let mut then_flow = closure_flow.clone();
+                let then_falls_through = analyze_returned_closure_borrow_block(
+                    then_body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut then_flow,
+                    violations,
+                );
+                let mut else_flow = closure_flow.clone();
+                let else_falls_through = analyze_returned_closure_borrow_block(
+                    else_body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut else_flow,
+                    violations,
+                );
+                let mut fallthrough_flows = Vec::new();
+                if then_falls_through {
+                    fallthrough_flows.push(then_flow);
+                }
+                if else_falls_through {
+                    fallthrough_flows.push(else_flow);
+                }
+                if fallthrough_flows.is_empty() {
+                    return false;
+                }
+                *closure_flow = merge_closure_flows(&fallthrough_flows);
+            }
+            Stmt::While { condition, body } => {
+                analyze_nested_closure_returns(
+                    condition,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                let entry = closure_flow.clone();
+                let mut iteration = entry.clone();
+                analyze_returned_closure_borrow_block(
+                    body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut iteration,
+                    violations,
+                );
+                *closure_flow = merge_closure_flows(&[entry, iteration]);
+            }
+            Stmt::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                if let Some(init) = init.as_deref() {
+                    analyze_returned_closure_borrow_block(
+                        std::slice::from_ref(init),
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                    );
+                }
+                if let Some(condition) = condition {
+                    analyze_nested_closure_returns(
+                        condition,
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                    );
+                }
+                let entry = closure_flow.clone();
+                let mut iteration = entry.clone();
+                analyze_returned_closure_borrow_block(
+                    body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut iteration,
+                    violations,
+                );
+                if let Some(step) = step.as_deref() {
+                    analyze_returned_closure_borrow_block(
+                        std::slice::from_ref(step),
+                        function,
+                        binding_types,
+                        signatures,
+                        &mut iteration,
+                        violations,
+                    );
+                }
+                *closure_flow = merge_closure_flows(&[entry, iteration]);
+            }
+            Stmt::ForIn { iterable, body, .. } => {
+                analyze_nested_closure_returns(
+                    iterable,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                let entry = closure_flow.clone();
+                let mut iteration = entry.clone();
+                analyze_returned_closure_borrow_block(
+                    body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut iteration,
+                    violations,
+                );
+                *closure_flow = merge_closure_flows(&[entry, iteration]);
+            }
+            Stmt::Loop { body } => {
+                let entry = closure_flow.clone();
+                let mut iteration = entry.clone();
+                analyze_returned_closure_borrow_block(
+                    body,
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut iteration,
+                    violations,
+                );
+                *closure_flow = merge_closure_flows(&[entry, iteration]);
+            }
+            Stmt::Match { scrutinee, arms } => {
+                analyze_nested_closure_returns(
+                    scrutinee,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        analyze_nested_closure_returns(
+                            guard,
+                            function,
+                            binding_types,
+                            signatures,
+                            closure_flow,
+                            violations,
+                        );
+                    }
+                    analyze_nested_closure_returns(
+                        &arm.value,
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                    );
+                }
+            }
+            Stmt::Expr(Expr::UnsafeBlock { body, .. }) => {
+                if !analyze_returned_closure_borrow_block(
+                    body,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::LetPattern { value, .. }
+            | Stmt::CompoundAssign { value, .. }
+            | Stmt::Defer(value)
+            | Stmt::Requires(value)
+            | Stmt::Ensures(value)
+            | Stmt::Expr(value) => analyze_nested_closure_returns(
+                value,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            ),
+            Stmt::Return(None) | Stmt::Break(_) | Stmt::Continue => return false,
+        }
+    }
+    true
+}
+
+fn update_closure_flow_binding(name: &str, value: &Expr, closure_flow: &mut ClosureFlow) {
+    let candidates = closure_candidates(value, closure_flow);
+    if candidates.is_empty() {
+        closure_flow.remove(name);
+    } else {
+        closure_flow.insert(name.to_string(), candidates);
+    }
+}
+
+fn closure_candidates(value: &Expr, closure_flow: &ClosureFlow) -> Vec<Expr> {
+    match value {
+        Expr::Closure { .. } => vec![value.clone()],
+        Expr::Ident(name) => closure_flow.get(name).cloned().unwrap_or_default(),
+        Expr::Group(inner) => closure_candidates(inner, closure_flow),
+        Expr::If {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let mut candidates = closure_candidates(then_expr, closure_flow);
+            extend_unique_exprs(&mut candidates, closure_candidates(else_expr, closure_flow));
+            candidates
+        }
+        Expr::Match { arms, .. } => {
+            let mut candidates = Vec::new();
+            for arm in arms {
+                extend_unique_exprs(
+                    &mut candidates,
+                    closure_candidates(&arm.value, closure_flow),
+                );
+            }
+            candidates
+        }
+        Expr::TryCatch {
+            try_expr,
+            catch_expr,
+        } => {
+            let mut candidates = closure_candidates(try_expr, closure_flow);
+            extend_unique_exprs(
+                &mut candidates,
+                closure_candidates(catch_expr, closure_flow),
+            );
+            candidates
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn merge_closure_flows(flows: &[ClosureFlow]) -> ClosureFlow {
+    let mut merged = ClosureFlow::new();
+    for flow in flows {
+        for (name, candidates) in flow {
+            extend_unique_exprs(merged.entry(name.clone()).or_default(), candidates.clone());
+        }
+    }
+    merged
+}
+
+fn extend_unique_exprs(target: &mut Vec<Expr>, values: Vec<Expr>) {
+    target.extend(values);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_returned_closure_value(
+    value: &Expr,
+    label: Option<&str>,
+    function: &TypedFunction,
+    binding_types: &BTreeMap<String, Type>,
+    signatures: &FunctionSignatures<'_>,
+    closure_flow: &ClosureFlow,
+    violations: &mut Vec<String>,
+    visited: &mut BTreeSet<String>,
+) {
+    match value {
+        Expr::Closure { .. } => {
+            check_returned_closure_captures(
+                value,
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+        }
+        Expr::Ident(name) => {
+            if !visited.insert(name.clone()) {
+                return;
+            }
+            if let Some(candidates) = closure_flow.get(name) {
+                for candidate in candidates {
+                    check_returned_closure_value(
+                        candidate,
+                        label.or(Some(name)),
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                        visited,
+                    );
+                }
+            }
+            visited.remove(name);
+        }
+        Expr::Group(inner) | Expr::Discard(inner) => check_returned_closure_value(
+            inner,
+            label,
+            function,
+            binding_types,
+            signatures,
+            closure_flow,
+            violations,
+            visited,
+        ),
+        Expr::If {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            check_returned_closure_value(
+                then_expr,
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+            check_returned_closure_value(
+                else_expr,
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                check_returned_closure_value(
+                    &arm.value,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+        }
+        Expr::TryCatch {
+            try_expr,
+            catch_expr,
+        } => {
+            check_returned_closure_value(
+                try_expr,
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+            check_returned_closure_value(
+                catch_expr,
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+        }
+        Expr::Tuple(items) | Expr::ArrayLiteral(items) => {
+            for item in items {
+                check_returned_closure_value(
+                    item,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+        }
+        Expr::StructInit { fields, .. } | Expr::ObjectLiteral(fields) => {
+            for (_, item) in fields {
+                check_returned_closure_value(
+                    item,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+        }
+        Expr::EnumInit {
+            payload,
+            named_payload,
+            ..
+        } => {
+            for item in payload {
+                check_returned_closure_value(
+                    item,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+            for (_, item) in named_payload {
+                check_returned_closure_value(
+                    item,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+        }
+        Expr::Call { callee, args } => {
+            let Some(callee_fn) = signatures.get(callee.as_str()) else {
+                return;
+            };
+            if !matches!(callee_fn.return_type, Type::Function { .. }) {
+                return;
+            }
+            for index in returned_function_param_indices(callee_fn) {
+                if let Some(arg) = args.get(index) {
+                    check_returned_closure_value(
+                        arg,
+                        label,
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                        visited,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn returned_function_param_indices(function: &TypedFunction) -> BTreeSet<usize> {
+    let mut returned_names = BTreeSet::new();
+    collect_returned_identity_names(&function.body, &mut returned_names);
+    function
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            matches!(param.ty, Type::Function { .. }) && returned_names.contains(&param.name)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn collect_returned_identity_names(body: &[Stmt], names: &mut BTreeSet<String>) {
+    for stmt in body {
+        match stmt {
+            Stmt::Return(Some(value)) => {
+                names.extend(terminal_return_identity_names_on_all_paths(value));
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_returned_identity_names(then_body, names);
+                collect_returned_identity_names(else_body, names);
+            }
+            Stmt::While { body, .. } | Stmt::ForIn { body, .. } | Stmt::Loop { body } => {
+                collect_returned_identity_names(body, names)
+            }
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                if let Some(init) = init.as_deref() {
+                    collect_returned_identity_names(std::slice::from_ref(init), names);
+                }
+                collect_returned_identity_names(body, names);
+                if let Some(step) = step.as_deref() {
+                    collect_returned_identity_names(std::slice::from_ref(step), names);
+                }
+            }
+            Stmt::Expr(Expr::UnsafeBlock { body, .. }) => {
+                collect_returned_identity_names(body, names);
+            }
+            Stmt::Let { .. }
+            | Stmt::LetPattern { .. }
+            | Stmt::Assign { .. }
+            | Stmt::CompoundAssign { .. }
+            | Stmt::Return(None)
+            | Stmt::Break(_)
+            | Stmt::Continue
+            | Stmt::Defer(_)
+            | Stmt::Requires(_)
+            | Stmt::Ensures(_)
+            | Stmt::Expr(_)
+            | Stmt::Match { .. } => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_returned_closure_captures(
+    closure: &Expr,
+    label: Option<&str>,
+    function: &TypedFunction,
+    binding_types: &BTreeMap<String, Type>,
+    signatures: &FunctionSignatures<'_>,
+    closure_flow: &ClosureFlow,
+    violations: &mut Vec<String>,
+    visited: &mut BTreeSet<String>,
+) {
+    let mut capture_types = binding_types.clone();
+    for name in closure_flow.keys() {
+        capture_types
+            .entry(name.clone())
+            .or_insert_with(|| Type::Function {
+                params: Vec::new(),
+                ret: Box::new(Type::Void),
+            });
+    }
+    for capture in collect_closure_captures(closure, &capture_types) {
+        if let Some(Type::Ref { mutable, .. }) = binding_types.get(&capture) {
+            let closure_label = label.map(|name| format!(" `{name}`")).unwrap_or_default();
+            let borrow_kind = if *mutable {
+                "mutable borrowed"
+            } else {
+                "borrowed"
+            };
+            let detail = format!(
+                "function `{}` returns closure{} capturing {borrow_kind} reference `{}` outside its defining lifetime",
+                function.name, closure_label, capture
+            );
+            if !violations.contains(&detail) {
+                violations.push(detail);
+            }
+        } else if closure_flow.contains_key(&capture) {
+            check_returned_closure_value(
+                &Expr::Ident(capture),
+                label,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+                visited,
+            );
+        }
+    }
+}
+
+fn analyze_nested_closure_returns(
+    expr: &Expr,
+    function: &TypedFunction,
+    binding_types: &BTreeMap<String, Type>,
+    signatures: &FunctionSignatures<'_>,
+    closure_flow: &ClosureFlow,
+    violations: &mut Vec<String>,
+) {
+    match expr {
+        Expr::Return(Some(value)) => check_returned_closure_value(
+            value,
+            None,
+            function,
+            binding_types,
+            signatures,
+            closure_flow,
+            violations,
+            &mut BTreeSet::new(),
+        ),
+        Expr::Return(None) | Expr::Closure { .. } => {}
+        Expr::Discard(inner)
+        | Expr::Group(inner)
+        | Expr::Await(inner)
+        | Expr::Unary { expr: inner, .. }
+        | Expr::FieldAccess { base: inner, .. }
+        | Expr::Break(Some(inner)) => analyze_nested_closure_returns(
+            inner,
+            function,
+            binding_types,
+            signatures,
+            closure_flow,
+            violations,
+        ),
+        Expr::Call { args, .. } | Expr::Tuple(args) | Expr::ArrayLiteral(args) => {
+            for arg in args {
+                analyze_nested_closure_returns(
+                    arg,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::EnumInit {
+            payload,
+            named_payload,
+            ..
+        } => {
+            for value in payload {
+                analyze_nested_closure_returns(
+                    value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+            for (_, value) in named_payload {
+                analyze_nested_closure_returns(
+                    value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::Binary { left, right, .. }
+        | Expr::Range {
+            start: left,
+            end: right,
+            ..
+        }
+        | Expr::Index {
+            base: left,
+            index: right,
+        }
+        | Expr::TryCatch {
+            try_expr: left,
+            catch_expr: right,
+        } => {
+            analyze_nested_closure_returns(
+                left,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            );
+            analyze_nested_closure_returns(
+                right,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            );
+        }
+        Expr::If {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            for nested in [condition.as_ref(), then_expr.as_ref(), else_expr.as_ref()] {
+                analyze_nested_closure_returns(
+                    nested,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            analyze_nested_closure_returns(
+                scrutinee,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            );
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    analyze_nested_closure_returns(
+                        guard,
+                        function,
+                        binding_types,
+                        signatures,
+                        closure_flow,
+                        violations,
+                    );
+                }
+                analyze_nested_closure_returns(
+                    &arm.value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::StructInit { fields, .. } | Expr::ObjectLiteral(fields) => {
+            for (_, value) in fields {
+                analyze_nested_closure_returns(
+                    value,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::While { condition, body } => {
+            analyze_nested_closure_returns(
+                condition,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            );
+            let mut nested_flow = closure_flow.clone();
+            analyze_returned_closure_borrow_block(
+                body,
+                function,
+                binding_types,
+                signatures,
+                &mut nested_flow,
+                violations,
+            );
+        }
+        Expr::For {
+            init,
+            condition,
+            step,
+            body,
+        } => {
+            let mut nested_flow = closure_flow.clone();
+            if let Some(init) = init.as_deref() {
+                analyze_returned_closure_borrow_block(
+                    std::slice::from_ref(init),
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut nested_flow,
+                    violations,
+                );
+            }
+            if let Some(condition) = condition {
+                analyze_nested_closure_returns(
+                    condition,
+                    function,
+                    binding_types,
+                    signatures,
+                    &nested_flow,
+                    violations,
+                );
+            }
+            analyze_returned_closure_borrow_block(
+                body,
+                function,
+                binding_types,
+                signatures,
+                &mut nested_flow,
+                violations,
+            );
+            if let Some(step) = step.as_deref() {
+                analyze_returned_closure_borrow_block(
+                    std::slice::from_ref(step),
+                    function,
+                    binding_types,
+                    signatures,
+                    &mut nested_flow,
+                    violations,
+                );
+            }
+        }
+        Expr::ForIn { iterable, body, .. } => {
+            analyze_nested_closure_returns(
+                iterable,
+                function,
+                binding_types,
+                signatures,
+                closure_flow,
+                violations,
+            );
+            let mut nested_flow = closure_flow.clone();
+            analyze_returned_closure_borrow_block(
+                body,
+                function,
+                binding_types,
+                signatures,
+                &mut nested_flow,
+                violations,
+            );
+        }
+        Expr::UnsafeBlock { body, .. } | Expr::Loop { body } => {
+            let mut nested_flow = closure_flow.clone();
+            analyze_returned_closure_borrow_block(
+                body,
+                function,
+                binding_types,
+                signatures,
+                &mut nested_flow,
+                violations,
+            );
+        }
+        Expr::Int(_)
+        | Expr::Float { .. }
+        | Expr::Char(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Ident(_)
+        | Expr::Break(None)
+        | Expr::Continue => {}
+    }
+}
+
+pub(crate) fn collect_closure_captures(
     closure_expr: &Expr,
     binding_types: &BTreeMap<String, Type>,
 ) -> BTreeSet<String> {
@@ -755,7 +1672,12 @@ pub(crate) fn collect_expr_free_idents(
                 captures.insert(name.clone());
             }
         }
-        Expr::Call { args, .. } => {
+        Expr::Call { callee, args } => {
+            if !scopes.iter().rev().any(|scope| scope.contains(callee))
+                && binding_types.contains_key(callee)
+            {
+                captures.insert(callee.clone());
+            }
             for arg in args {
                 collect_expr_free_idents(arg, scopes, binding_types, captures);
             }

@@ -17,7 +17,7 @@ Scope decisions already made:
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
 - [ ] Finish the manual-memory surface end to end: allocation families, alignment, zeroing, resizing, ownership transfer, free, null/failure behavior, provenance, double-free/use-after-free prevention, freeze interaction, unsafe boundaries, diagnostics, and both-backend ABI parity.
 - [ ] Complete the executable memory-soundness audit for moves/copies, aliases, borrows, projections, dereferences, raw pointers, slices, fixed arrays, structs/enums/tuples, collections, closures, async suspension, defer/drop, thread crossings, FFI, RPC/SSE, GPU boundaries, and manual allocation.
-- [ ] Add systematic negative regressions for escaping borrows, invalid transfers, double drops, use after move/free, mutable-alias conflicts, suspension/thread lifetime violations, ABI lifetime mismatches, and optimizer-sensitive cases.
+- [ ] Add systematic negative regressions for remaining aggregate/ABI/RPC/SSE/GPU/raw-pointer escape carriers, invalid transfers, double drops, use after move/free, mutable-alias conflicts, suspension lifetime violations, ABI lifetime mismatches, and optimizer-sensitive cases.
 - [ ] Finish fixed-array and aggregate semantics beyond the current scalar/SIMD snapshot batch: contextual element typing, checked layout arithmetic, computed struct/array fields, nested aggregates, compound lvalues, non-copy values, slices, collections, and all escape/lifetime paths.
 
 ## P0: One canonical native semantic path
@@ -58,7 +58,7 @@ Every supported item below still needs explicit parse/HIR/verification/native ex
 - [ ] Trait implementations, full generic trait-header instantiation, associated types, associated constants in executable code, inherited/default methods, generic methods, async methods, unsafe methods, override contracts, and cross-module resolution.
 - [ ] Dynamic trait objects: decide and document the production contract, then implement object safety, layout/vtables, dispatch, casts, ownership, ABI behavior, diagnostics, and tooling—or explicitly reject them consistently if they are intentionally outside the language.
 - [ ] Type aliases and newtypes: canonicalization, identity/coherence, recursion, generics, pattern behavior, ABI/layout, diagnostics, and tooling.
-- [ ] Closures and lexical capture: capture mode, mutation, moves, lifetime escape, async/thread transfer, environment layout, drops, and both-backend parity.
+- [ ] Closures and lexical capture: capture mode, mutation, moves, lifetime-carrying callable types plus aggregate/async/ABI escape carriers, environment layout, drops, and both-backend parity.
 - [ ] Async/await, task groups, spawn/join, bounded concurrency, task-local context, cancellation, cleanup, and native-versus-deterministic semantics.
 - [ ] `defer`, explicit allocation/free, borrowed references, raw pointers, unsafe functions/blocks, and pre/postconditions across every exit and failure path.
 - [ ] Capability declarations and grants, RPC declarations, C imports/exports, and `repr(C)` layout/ABI validation.

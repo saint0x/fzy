@@ -4609,6 +4609,200 @@ mod tests {
     }
 
     #[test]
+    fn returning_closure_that_captures_borrowed_reference_is_rejected() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(value) + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `callback` capturing borrowed reference `value`",
+            )
+        }));
+    }
+
+    #[test]
+    fn directly_returning_closure_that_captures_borrowed_reference_is_rejected() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                return |offset: i32| observe(value) + offset;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains("function `make` returns closure capturing borrowed reference `value`")
+        }));
+    }
+
+    #[test]
+    fn returned_closure_flow_merges_branch_assignments() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(flag: bool, value: &'a i32) -> fn(i32) -> i32 {
+                let mut callback = |offset: i32| offset;
+                if flag {
+                    callback = |offset: i32| observe(value) + offset;
+                }
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `callback` capturing borrowed reference `value`",
+            )
+        }));
+    }
+
+    #[test]
+    fn transitively_returned_closure_that_captures_borrowed_closure_is_rejected() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let inner = |offset: i32| observe(value) + offset;
+                let outer = |offset: i32| inner(offset);
+                return outer;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(
+            typed.reference_lifetime_violations.iter().any(|detail| {
+                detail.contains(
+                    "function `make` returns closure `outer` capturing borrowed reference `value`",
+                )
+            }),
+            "{:?}",
+            typed.reference_lifetime_violations
+        );
+    }
+
+    #[test]
+    fn borrowed_closure_used_only_within_defining_function_is_allowed() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn use_now(value: &'a i32) -> i32 {
+                let callback = |offset: i32| observe(value) + offset;
+                return callback(2);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn returned_closure_with_owned_capture_is_allowed() {
+        let source = r#"
+            fn make(base: i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| base + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn returned_closure_borrow_escape_follows_function_parameter_relays() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn relay(callback: fn(i32) -> i32) -> fn(i32) -> i32 {
+                return callback;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(value) + offset;
+                return relay(callback);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `callback` capturing borrowed reference `value`",
+            )
+        }));
+    }
+
+    #[test]
+    fn function_returning_owned_closure_does_not_escape_ignored_borrowed_argument() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn owned(ignored: fn(i32) -> i32, base: i32) -> fn(i32) -> i32 {
+                discard ignored;
+                return |offset: i32| base + offset;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(value) + offset;
+                return owned(callback, 2);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn unreachable_borrowed_closure_assignment_does_not_pollute_return_flow() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(flag: bool, value: &'a i32) -> fn(i32) -> i32 {
+                let mut callback = |offset: i32| offset;
+                if flag {
+                    callback = |offset: i32| observe(value) + offset;
+                    return |offset: i32| offset + 1;
+                }
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
     fn non_callable_values_fail_callability_checks() {
         let source = r#"
             fn main() -> i32 {
