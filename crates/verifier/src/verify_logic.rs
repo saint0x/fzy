@@ -585,12 +585,25 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
             .contains("returns borrowed reference across thread-capable boundary")
         {
             "return owned values or a Send/Sync-safe handle across thread boundaries".to_string()
+        } else if violation.contains("returns aggregate containing")
+            && violation.contains("borrowed reference")
+        {
+            "return aggregate storage containing only owned values or Send/Sync-safe handles across thread boundaries".to_string()
         } else if violation.contains("captures non-Send-safe handle `") {
             "move only Send-safe handles into spawned tasks, or finish/close the non-Send-safe handle before crossing the thread boundary".to_string()
+        } else if violation.contains("captures aggregate `")
+            && violation.contains("borrowed reference")
+        {
+            "copy owned data out of the aggregate before spawning, or wrap the aggregate's borrowed storage in a Send/Sync-safe owned boundary type".to_string()
         } else if violation.contains("captures shared borrowed reference `")
             || violation.contains("captures mutable borrowed reference `")
         {
             "move owned data into the spawned task, or wrap borrowed references/pointers in a Send/Sync-safe owned boundary type".to_string()
+        } else if violation.contains("parameter `")
+            && violation.contains("contains")
+            && violation.contains("borrowed reference")
+        {
+            "replace borrowed aggregate fields with owned values or Send/Sync-safe handles before crossing threads".to_string()
         } else if violation.contains("requires Send/Sync-safe wrapper before thread crossing") {
             "wrap borrowed references/pointers in a Send/Sync-safe owned boundary type before crossing threads"
                 .to_string()
@@ -612,6 +625,16 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
     }
     for violation in &module.reference_lifetime_violations {
         let help = if violation.contains("returns closure")
+            && violation.contains("capturing aggregate `")
+            && violation.contains("containing borrowed reference")
+        {
+            "copy owned data out of the aggregate before capture, invoke the closure before the borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape".to_string()
+        } else if violation.contains("returns closure")
+            && violation.contains("capturing aggregate `")
+            && violation.contains("containing mutable borrowed reference")
+        {
+            "move owned data out of the aggregate before capture, invoke the closure before the mutable borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape".to_string()
+        } else if violation.contains("returns closure")
             && violation.contains("capturing borrowed reference `")
         {
             "return an owned capture, invoke the closure before the borrow ends, or add a lifetime-carrying callable type before allowing the closure to escape".to_string()

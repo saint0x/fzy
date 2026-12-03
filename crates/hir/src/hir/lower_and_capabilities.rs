@@ -512,8 +512,10 @@ pub(crate) fn lower_impl(module: &Module) -> TypedModule {
     } else {
         Vec::new()
     };
-    let thread_boundary_violations = analyze_send_sync_contracts(&typed_functions);
-    let reference_lifetime_violations = analyze_reference_lifetimes(&typed_functions);
+    let thread_boundary_violations =
+        analyze_send_sync_contracts(&typed_functions, &struct_defs, &enum_defs);
+    let reference_lifetime_violations =
+        analyze_reference_lifetimes(&typed_functions, &struct_defs, &enum_defs);
     let linear_type_violations = analyze_linear_types(&typed_functions);
     monomorphize_typed_functions(
         &mut typed_functions,
@@ -1621,14 +1623,23 @@ pub(crate) fn capability_name_from_type(ty: &Type) -> Option<String> {
     }
 }
 
-pub(crate) fn analyze_reference_lifetimes(functions: &[TypedFunction]) -> Vec<String> {
+pub(crate) fn analyze_reference_lifetimes(
+    functions: &[TypedFunction],
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
+) -> Vec<String> {
     let mut violations = Vec::new();
     let signatures = functions
         .iter()
         .map(|function| (function.name.as_str(), function))
         .collect::<FunctionSignatures<'_>>();
     for function in functions {
-        violations.extend(analyze_returned_closure_borrows(function, &signatures));
+        violations.extend(analyze_returned_closure_borrows(
+            function,
+            &signatures,
+            struct_defs,
+            enum_defs,
+        ));
         let has_await = function_body_has_await(&function.body);
         let mut ref_bindings = CowBindings::<(Option<String>, bool)>::default();
         for param in &function.params {

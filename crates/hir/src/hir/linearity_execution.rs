@@ -1,6 +1,10 @@
 use crate::*;
 
-pub(crate) fn analyze_send_sync_contracts(functions: &[TypedFunction]) -> Vec<String> {
+pub(crate) fn analyze_send_sync_contracts(
+    functions: &[TypedFunction],
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
+) -> Vec<String> {
     let mut violations = Vec::new();
     for function in functions {
         let requires_thread = function.is_async
@@ -17,6 +21,16 @@ pub(crate) fn analyze_send_sync_contracts(functions: &[TypedFunction]) -> Vec<St
                     "function `{}` parameter `{}` requires Send/Sync-safe wrapper before thread crossing",
                     function.name, param.name
                 ));
+            } else if let Some(borrow) =
+                find_nested_borrow(&param.ty, struct_defs, enum_defs, "", &mut BTreeSet::new())
+            {
+                violations.push(format!(
+                    "function `{}` parameter `{}` contains {} borrowed reference at `{}` and requires Send/Sync-safe owned storage before thread crossing",
+                    function.name,
+                    param.name,
+                    if borrow.mutable { "mutable" } else { "shared" },
+                    borrow.path
+                ));
             }
         }
         if matches!(function.return_type, Type::Ref { .. }) {
@@ -24,21 +38,44 @@ pub(crate) fn analyze_send_sync_contracts(functions: &[TypedFunction]) -> Vec<St
                 "function `{}` returns borrowed reference across thread-capable boundary; return owned/Send-safe handle instead",
                 function.name
             ));
+        } else if let Some(borrow) = find_nested_borrow(
+            &function.return_type,
+            struct_defs,
+            enum_defs,
+            "",
+            &mut BTreeSet::new(),
+        ) {
+            violations.push(format!(
+                "function `{}` returns aggregate containing {} borrowed reference at `{}` across thread-capable boundary; return owned/Send-safe storage instead",
+                function.name,
+                if borrow.mutable { "mutable" } else { "shared" },
+                borrow.path
+            ));
         }
-        violations.extend(analyze_spawn_borrow_escapes(function));
+        violations.extend(analyze_spawn_borrow_escapes(
+            function,
+            struct_defs,
+            enum_defs,
+        ));
     }
     violations
 }
 
-pub(crate) fn analyze_spawn_borrow_escapes(function: &TypedFunction) -> Vec<String> {
+pub(crate) fn analyze_spawn_borrow_escapes(
+    function: &TypedFunction,
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
+) -> Vec<String> {
     let mut violations = Vec::new();
     let mut closure_bindings = BTreeMap::<String, Expr>::new();
     let binding_types = function.local_types.clone();
+    let captured_borrows = collect_captured_borrows(&binding_types, struct_defs, enum_defs);
     for stmt in &function.body {
         analyze_spawn_borrow_escapes_stmt(
             stmt,
             function,
             &binding_types,
+            &captured_borrows,
             &closure_bindings,
             &mut violations,
         );
@@ -47,10 +84,11 @@ pub(crate) fn analyze_spawn_borrow_escapes(function: &TypedFunction) -> Vec<Stri
     violations
 }
 
-pub(crate) fn analyze_spawn_borrow_escapes_stmt(
+fn analyze_spawn_borrow_escapes_stmt(
     stmt: &Stmt,
     function: &TypedFunction,
     binding_types: &BTreeMap<String, Type>,
+    captured_borrows: &BTreeMap<String, CapturedBorrow>,
     closure_bindings: &BTreeMap<String, Expr>,
     violations: &mut Vec<String>,
 ) {
@@ -67,6 +105,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
             value,
             function,
             binding_types,
+            captured_borrows,
             closure_bindings,
             violations,
         ),
@@ -80,6 +119,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                 condition,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -88,6 +128,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -97,6 +138,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -107,6 +149,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                 condition,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -115,6 +158,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -131,6 +175,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     init,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -140,6 +185,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     condition,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -149,6 +195,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -158,6 +205,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     step,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -168,6 +216,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                 iterable,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -176,6 +225,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -187,6 +237,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     nested,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -197,6 +248,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                 scrutinee,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -206,6 +258,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                         guard,
                         function,
                         binding_types,
+                        captured_borrows,
                         closure_bindings,
                         violations,
                     );
@@ -214,6 +267,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
                     &arm.value,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -222,10 +276,11 @@ pub(crate) fn analyze_spawn_borrow_escapes_stmt(
     }
 }
 
-pub(crate) fn analyze_spawn_borrow_escapes_expr(
+fn analyze_spawn_borrow_escapes_expr(
     expr: &Expr,
     function: &TypedFunction,
     binding_types: &BTreeMap<String, Type>,
+    captured_borrows: &BTreeMap<String, CapturedBorrow>,
     closure_bindings: &BTreeMap<String, Expr>,
     violations: &mut Vec<String>,
 ) {
@@ -241,12 +296,25 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                             let Some(ty) = binding_types.get(&capture) else {
                                 continue;
                             };
-                            if let Type::Ref { mutable, .. } = ty {
-                                let borrow_kind = if *mutable { "mutable" } else { "shared" };
-                                violations.push(format!(
-                                    "function `{}` {} captures {} borrowed reference `{}` across thread boundary",
-                                    function.name, callee, borrow_kind, capture
-                                ));
+                            if let Some(borrow) = captured_borrows.get(&capture) {
+                                let detail = match borrow {
+                                    CapturedBorrow::Direct { mutable } => format!(
+                                        "function `{}` {} captures {} borrowed reference `{}` across thread boundary",
+                                        function.name,
+                                        callee,
+                                        if *mutable { "mutable" } else { "shared" },
+                                        capture
+                                    ),
+                                    CapturedBorrow::Aggregate { mutable, path } => format!(
+                                        "function `{}` {} captures aggregate `{}` containing {} borrowed reference at `{}` across thread boundary",
+                                        function.name,
+                                        callee,
+                                        capture,
+                                        if *mutable { "mutable" } else { "shared" },
+                                        path
+                                    ),
+                                };
+                                violations.push(detail);
                             } else if let Type::Named { name, .. } = ty {
                                 if runtime_handle_contract(name)
                                     .is_some_and(|contract| !contract.send_safe)
@@ -266,6 +334,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     arg,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -281,6 +350,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
             inner,
             function,
             binding_types,
+            captured_borrows,
             closure_bindings,
             violations,
         ),
@@ -299,6 +369,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     stmt,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -310,6 +381,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     value,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -321,6 +393,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     value,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -330,6 +403,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
             body,
             function,
             binding_types,
+            captured_borrows,
             closure_bindings,
             violations,
         ),
@@ -341,6 +415,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 try_expr,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -348,6 +423,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 catch_expr,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -361,6 +437,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 condition,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -368,6 +445,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 then_expr,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -375,6 +453,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 else_expr,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -384,6 +463,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 scrutinee,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -393,6 +473,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                         guard,
                         function,
                         binding_types,
+                        captured_borrows,
                         closure_bindings,
                         violations,
                     );
@@ -401,6 +482,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     &arm.value,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -411,6 +493,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 condition,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -419,6 +502,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     stmt,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -435,6 +519,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     init,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -444,6 +529,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     condition,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -453,6 +539,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     stmt,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -462,6 +549,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     step,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -472,6 +560,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 iterable,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -480,6 +569,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                     stmt,
                     function,
                     binding_types,
+                    captured_borrows,
                     closure_bindings,
                     violations,
                 );
@@ -495,6 +585,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 left,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -502,6 +593,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 right,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -511,6 +603,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 base,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -518,6 +611,7 @@ pub(crate) fn analyze_spawn_borrow_escapes_expr(
                 index,
                 function,
                 binding_types,
+                captured_borrows,
                 closure_bindings,
                 violations,
             );
@@ -604,18 +698,261 @@ pub(crate) fn record_closure_binding(
     }
 }
 
-type ClosureFlow = BTreeMap<String, Vec<Expr>>;
+#[derive(Debug, Clone)]
+enum CapturedBorrow {
+    Direct { mutable: bool },
+    Aggregate { mutable: bool, path: String },
+}
+
+#[derive(Clone)]
+struct ClosureFlow {
+    candidates: BTreeMap<String, Vec<Expr>>,
+    projections: BTreeMap<String, BTreeMap<String, Vec<Expr>>>,
+    captured_borrows: Arc<BTreeMap<String, CapturedBorrow>>,
+}
+
+impl ClosureFlow {
+    fn new(captured_borrows: BTreeMap<String, CapturedBorrow>) -> Self {
+        Self {
+            candidates: BTreeMap::new(),
+            projections: BTreeMap::new(),
+            captured_borrows: Arc::new(captured_borrows),
+        }
+    }
+
+    fn empty_like(other: &Self) -> Self {
+        Self {
+            candidates: BTreeMap::new(),
+            projections: BTreeMap::new(),
+            captured_borrows: Arc::clone(&other.captured_borrows),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct NestedBorrow {
+    mutable: bool,
+    path: String,
+}
+
+fn collect_captured_borrows(
+    binding_types: &BTreeMap<String, Type>,
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
+) -> BTreeMap<String, CapturedBorrow> {
+    binding_types
+        .iter()
+        .filter_map(|(name, ty)| match ty {
+            Type::Ref { mutable, .. } => {
+                Some((name.clone(), CapturedBorrow::Direct { mutable: *mutable }))
+            }
+            _ => find_nested_borrow(ty, struct_defs, enum_defs, "", &mut BTreeSet::new()).map(
+                |borrow| {
+                    (
+                        name.clone(),
+                        CapturedBorrow::Aggregate {
+                            mutable: borrow.mutable,
+                            path: borrow.path,
+                        },
+                    )
+                },
+            ),
+        })
+        .collect()
+}
+
+fn find_nested_borrow(
+    ty: &Type,
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
+    path: &str,
+    visiting: &mut BTreeSet<String>,
+) -> Option<NestedBorrow> {
+    match ty {
+        Type::Ref { mutable, .. } => Some(NestedBorrow {
+            mutable: *mutable,
+            path: if path.is_empty() {
+                "<value>".to_string()
+            } else {
+                path.to_string()
+            },
+        }),
+        Type::Slice(_) => Some(NestedBorrow {
+            mutable: false,
+            path: if path.is_empty() {
+                "<slice>".to_string()
+            } else {
+                format!("{path}<slice>")
+            },
+        }),
+        Type::Set(inner)
+        | Type::Deque(inner)
+        | Type::Ring(inner)
+        | Type::Option(inner)
+        | Type::Vec(inner)
+        | Type::Future(inner) => find_nested_borrow(
+            inner,
+            struct_defs,
+            enum_defs,
+            &format!("{path}[]"),
+            visiting,
+        ),
+        Type::Array { elem, .. } => {
+            find_nested_borrow(elem, struct_defs, enum_defs, &format!("{path}[]"), visiting)
+        }
+        Type::Result { ok, err } => {
+            find_nested_borrow(ok, struct_defs, enum_defs, &format!("{path}.ok"), visiting).or_else(
+                || {
+                    find_nested_borrow(
+                        err,
+                        struct_defs,
+                        enum_defs,
+                        &format!("{path}.err"),
+                        visiting,
+                    )
+                },
+            )
+        }
+        Type::Map { key, value } => find_nested_borrow(
+            key,
+            struct_defs,
+            enum_defs,
+            &format!("{path}.key"),
+            visiting,
+        )
+        .or_else(|| {
+            find_nested_borrow(
+                value,
+                struct_defs,
+                enum_defs,
+                &format!("{path}.value"),
+                visiting,
+            )
+        }),
+        Type::Tuple(items) => items.iter().enumerate().find_map(|(index, item)| {
+            find_nested_borrow(
+                item,
+                struct_defs,
+                enum_defs,
+                &format!("{path}.{index}"),
+                visiting,
+            )
+        }),
+        Type::Named { name, args } => {
+            if !visiting.insert(name.clone()) {
+                return None;
+            }
+            let result = if let Some(definition) = struct_defs.get(name) {
+                let bindings = definition
+                    .generics
+                    .iter()
+                    .zip(args)
+                    .map(|(generic, ty)| (generic.name.clone(), ty.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                definition.fields.iter().find_map(|field| {
+                    let field_ty = substitute_typevars(&field.ty, &bindings);
+                    find_nested_borrow(
+                        &field_ty,
+                        struct_defs,
+                        enum_defs,
+                        &format!("{path}.{}", field.name),
+                        visiting,
+                    )
+                })
+            } else if let Some(definition) = enum_defs.get(name) {
+                let bindings = definition
+                    .generics
+                    .iter()
+                    .zip(args)
+                    .map(|(generic, ty)| (generic.name.clone(), ty.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                definition.variants.iter().find_map(|variant| {
+                    variant
+                        .payload
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, item)| {
+                            let item_ty = substitute_typevars(item, &bindings);
+                            find_nested_borrow(
+                                &item_ty,
+                                struct_defs,
+                                enum_defs,
+                                &format!("{path}.{}.{index}", variant.name),
+                                visiting,
+                            )
+                        })
+                        .or_else(|| {
+                            variant.named_payload.iter().find_map(|field| {
+                                let field_ty = substitute_typevars(&field.ty, &bindings);
+                                find_nested_borrow(
+                                    &field_ty,
+                                    struct_defs,
+                                    enum_defs,
+                                    &format!("{path}.{}.{}", variant.name, field.name),
+                                    visiting,
+                                )
+                            })
+                        })
+                })
+            } else {
+                args.iter().enumerate().find_map(|(index, arg)| {
+                    find_nested_borrow(
+                        arg,
+                        struct_defs,
+                        enum_defs,
+                        &format!("{path}<arg{index}>"),
+                        visiting,
+                    )
+                })
+            };
+            visiting.remove(name);
+            result
+        }
+        Type::Never
+        | Type::Void
+        | Type::Bool
+        | Type::ISize
+        | Type::USize
+        | Type::Int { .. }
+        | Type::BigInt
+        | Type::BigUint
+        | Type::Float { .. }
+        | Type::Decimal128
+        | Type::Char
+        | Type::Str
+        | Type::Bytes
+        | Type::Uuid
+        | Type::Ptr { .. }
+        | Type::Path
+        | Type::PathBuf
+        | Type::Url
+        | Type::SocketAddr
+        | Type::Duration
+        | Type::Instant
+        | Type::Decimal
+        | Type::DateTimeTz
+        | Type::ExitStatus
+        | Type::SimdVector(_)
+        | Type::SimdMask(_)
+        | Type::Function { .. }
+        | Type::DynTrait(_)
+        | Type::TypeVar(_) => None,
+    }
+}
 
 pub(crate) fn analyze_returned_closure_borrows(
     function: &TypedFunction,
     signatures: &FunctionSignatures<'_>,
+    struct_defs: &HashMap<String, ast::Struct>,
+    enum_defs: &HashMap<String, ast::Enum>,
 ) -> Vec<String> {
     let mut violations = Vec::new();
     let mut binding_types = function.local_types.clone();
     for param in &function.params {
         binding_types.insert(param.name.clone(), param.ty.clone());
     }
-    let mut closure_flow = ClosureFlow::new();
+    let captured_borrows = collect_captured_borrows(&binding_types, struct_defs, enum_defs);
+    let mut closure_flow = ClosureFlow::new(captured_borrows);
     analyze_returned_closure_borrow_block(
         &function.body,
         function,
@@ -881,18 +1218,106 @@ fn analyze_returned_closure_borrow_block(
 
 fn update_closure_flow_binding(name: &str, value: &Expr, closure_flow: &mut ClosureFlow) {
     let candidates = closure_candidates(value, closure_flow);
+    let projections = closure_projection_candidates(value, closure_flow);
     if candidates.is_empty() {
-        closure_flow.remove(name);
+        closure_flow.candidates.remove(name);
     } else {
-        closure_flow.insert(name.to_string(), candidates);
+        closure_flow.candidates.insert(name.to_string(), candidates);
     }
+    if projections.is_empty() {
+        closure_flow.projections.remove(name);
+    } else {
+        closure_flow
+            .projections
+            .insert(name.to_string(), projections);
+    }
+}
+
+fn closure_projection_candidates(
+    value: &Expr,
+    closure_flow: &ClosureFlow,
+) -> BTreeMap<String, Vec<Expr>> {
+    match value {
+        Expr::Ident(name) => closure_flow
+            .projections
+            .get(name)
+            .cloned()
+            .unwrap_or_default(),
+        Expr::Group(inner) => closure_projection_candidates(inner, closure_flow),
+        Expr::StructInit { fields, .. } | Expr::ObjectLiteral(fields) => fields
+            .iter()
+            .filter_map(|(field, value)| {
+                let candidates = closure_candidates(value, closure_flow);
+                (!candidates.is_empty()).then(|| (field.clone(), candidates))
+            })
+            .collect(),
+        Expr::Tuple(items) | Expr::ArrayLiteral(items) => items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| {
+                let candidates = closure_candidates(value, closure_flow);
+                (!candidates.is_empty()).then(|| (format!("#{index}"), candidates))
+            })
+            .collect(),
+        Expr::If {
+            then_expr,
+            else_expr,
+            ..
+        } => merge_closure_projection_maps(&[
+            closure_projection_candidates(then_expr, closure_flow),
+            closure_projection_candidates(else_expr, closure_flow),
+        ]),
+        Expr::Match { arms, .. } => merge_closure_projection_maps(
+            &arms
+                .iter()
+                .map(|arm| closure_projection_candidates(&arm.value, closure_flow))
+                .collect::<Vec<_>>(),
+        ),
+        Expr::TryCatch {
+            try_expr,
+            catch_expr,
+        } => merge_closure_projection_maps(&[
+            closure_projection_candidates(try_expr, closure_flow),
+            closure_projection_candidates(catch_expr, closure_flow),
+        ]),
+        _ => BTreeMap::new(),
+    }
+}
+
+fn merge_closure_projection_maps(
+    maps: &[BTreeMap<String, Vec<Expr>>],
+) -> BTreeMap<String, Vec<Expr>> {
+    let mut merged = BTreeMap::<String, Vec<Expr>>::new();
+    for map in maps {
+        for (field, candidates) in map {
+            extend_unique_exprs(merged.entry(field.clone()).or_default(), candidates.clone());
+        }
+    }
+    merged
 }
 
 fn closure_candidates(value: &Expr, closure_flow: &ClosureFlow) -> Vec<Expr> {
     match value {
         Expr::Closure { .. } => vec![value.clone()],
-        Expr::Ident(name) => closure_flow.get(name).cloned().unwrap_or_default(),
+        Expr::Ident(name) => closure_flow
+            .candidates
+            .get(name)
+            .cloned()
+            .unwrap_or_default(),
         Expr::Group(inner) => closure_candidates(inner, closure_flow),
+        Expr::FieldAccess { base, field } => closure_projection_candidates(base, closure_flow)
+            .remove(field)
+            .unwrap_or_default(),
+        Expr::Index { base, index } => {
+            if let Expr::Int(index) = index.as_ref() {
+                if *index >= 0 {
+                    return closure_projection_candidates(base, closure_flow)
+                        .remove(&format!("#{index}"))
+                        .unwrap_or_default();
+                }
+            }
+            closure_candidates(base, closure_flow)
+        }
         Expr::If {
             then_expr,
             else_expr,
@@ -923,15 +1348,55 @@ fn closure_candidates(value: &Expr, closure_flow: &ClosureFlow) -> Vec<Expr> {
             );
             candidates
         }
+        Expr::Tuple(items) | Expr::ArrayLiteral(items) => {
+            let mut candidates = Vec::new();
+            for item in items {
+                extend_unique_exprs(&mut candidates, closure_candidates(item, closure_flow));
+            }
+            candidates
+        }
+        Expr::StructInit { fields, .. } | Expr::ObjectLiteral(fields) => {
+            let mut candidates = Vec::new();
+            for (_, item) in fields {
+                extend_unique_exprs(&mut candidates, closure_candidates(item, closure_flow));
+            }
+            candidates
+        }
+        Expr::EnumInit {
+            payload,
+            named_payload,
+            ..
+        } => {
+            let mut candidates = Vec::new();
+            for item in payload {
+                extend_unique_exprs(&mut candidates, closure_candidates(item, closure_flow));
+            }
+            for (_, item) in named_payload {
+                extend_unique_exprs(&mut candidates, closure_candidates(item, closure_flow));
+            }
+            candidates
+        }
         _ => Vec::new(),
     }
 }
 
 fn merge_closure_flows(flows: &[ClosureFlow]) -> ClosureFlow {
-    let mut merged = ClosureFlow::new();
+    let Some(first) = flows.first() else {
+        return ClosureFlow::new(BTreeMap::new());
+    };
+    let mut merged = ClosureFlow::empty_like(first);
     for flow in flows {
-        for (name, candidates) in flow {
-            extend_unique_exprs(merged.entry(name.clone()).or_default(), candidates.clone());
+        for (name, candidates) in &flow.candidates {
+            extend_unique_exprs(
+                merged.candidates.entry(name.clone()).or_default(),
+                candidates.clone(),
+            );
+        }
+        for (name, projections) in &flow.projections {
+            let target = merged.projections.entry(name.clone()).or_default();
+            for (field, candidates) in projections {
+                extend_unique_exprs(target.entry(field.clone()).or_default(), candidates.clone());
+            }
         }
     }
     merged
@@ -969,7 +1434,7 @@ fn check_returned_closure_value(
             if !visited.insert(name.clone()) {
                 return;
             }
-            if let Some(candidates) = closure_flow.get(name) {
+            if let Some(candidates) = closure_flow.candidates.get(name) {
                 for candidate in candidates {
                     check_returned_closure_value(
                         candidate,
@@ -1140,6 +1605,20 @@ fn check_returned_closure_value(
                 }
             }
         }
+        Expr::FieldAccess { .. } | Expr::Index { .. } => {
+            for candidate in closure_candidates(value, closure_flow) {
+                check_returned_closure_value(
+                    &candidate,
+                    label,
+                    function,
+                    binding_types,
+                    signatures,
+                    closure_flow,
+                    violations,
+                    visited,
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -1217,7 +1696,7 @@ fn check_returned_closure_captures(
     visited: &mut BTreeSet<String>,
 ) {
     let mut capture_types = binding_types.clone();
-    for name in closure_flow.keys() {
+    for name in closure_flow.candidates.keys() {
         capture_types
             .entry(name.clone())
             .or_insert_with(|| Type::Function {
@@ -1226,21 +1705,36 @@ fn check_returned_closure_captures(
             });
     }
     for capture in collect_closure_captures(closure, &capture_types) {
-        if let Some(Type::Ref { mutable, .. }) = binding_types.get(&capture) {
+        if let Some(borrow) = closure_flow.captured_borrows.get(&capture) {
             let closure_label = label.map(|name| format!(" `{name}`")).unwrap_or_default();
-            let borrow_kind = if *mutable {
-                "mutable borrowed"
-            } else {
-                "borrowed"
+            let detail = match borrow {
+                CapturedBorrow::Direct { mutable } => {
+                    let borrow_kind = if *mutable {
+                        "mutable borrowed"
+                    } else {
+                        "borrowed"
+                    };
+                    format!(
+                        "function `{}` returns closure{} capturing {borrow_kind} reference `{}` outside its defining lifetime",
+                        function.name, closure_label, capture
+                    )
+                }
+                CapturedBorrow::Aggregate { mutable, path } => {
+                    let borrow_kind = if *mutable {
+                        "mutable borrowed reference"
+                    } else {
+                        "borrowed reference"
+                    };
+                    format!(
+                        "function `{}` returns closure{} capturing aggregate `{}` containing {borrow_kind} at `{path}` outside its defining lifetime",
+                        function.name, closure_label, capture
+                    )
+                }
             };
-            let detail = format!(
-                "function `{}` returns closure{} capturing {borrow_kind} reference `{}` outside its defining lifetime",
-                function.name, closure_label, capture
-            );
             if !violations.contains(&detail) {
                 violations.push(detail);
             }
-        } else if closure_flow.contains_key(&capture) {
+        } else if closure_flow.candidates.contains_key(&capture) {
             check_returned_closure_value(
                 &Expr::Ident(capture),
                 label,

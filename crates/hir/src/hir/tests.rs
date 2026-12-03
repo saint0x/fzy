@@ -3094,6 +3094,79 @@ mod tests {
     }
 
     #[test]
+    fn spawn_rejects_closure_capturing_aggregate_with_borrow() {
+        let source = r#"
+            use core.thread;
+            struct Borrowed {
+                value: &'a i32,
+            }
+            fn observe(v: &'a i32) -> i32 {
+                discard v;
+                return 0;
+            }
+            fn main() -> i32 {
+                let x: i32 = 1;
+                let shared: &'a i32 = x;
+                let carrier = Borrowed { value: shared };
+                let worker = | | observe(carrier.value);
+                let handle = spawn(worker);
+                return join(handle);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.thread_boundary_violations.iter().any(|detail| {
+            detail.contains(
+                "spawn captures aggregate `carrier` containing shared borrowed reference at `.value` across thread boundary",
+            )
+        }));
+    }
+
+    #[test]
+    fn thread_capable_function_rejects_aggregate_borrow_parameter_and_return() {
+        let source = r#"
+            struct Borrowed {
+                value: &'a i32,
+            }
+            async fn relay(carrier: Borrowed) -> Borrowed {
+                return carrier;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(typed.thread_boundary_violations.iter().any(|detail| {
+            detail.contains("parameter `carrier` contains shared borrowed reference at `.value`")
+        }));
+        assert!(typed.thread_boundary_violations.iter().any(|detail| {
+            detail.contains(
+                "returns aggregate containing shared borrowed reference at `.value` across thread-capable boundary",
+            )
+        }));
+    }
+
+    #[test]
+    fn spawn_allows_closure_capturing_owned_aggregate() {
+        let source = r#"
+            use core.thread;
+            struct Owned {
+                value: i32,
+            }
+            fn main() -> i32 {
+                let carrier = Owned { value: 7 };
+                let worker = | | carrier.value;
+                let handle = spawn(worker);
+                return join(handle);
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert!(!typed
+            .thread_boundary_violations
+            .iter()
+            .any(|detail| { detail.contains("captures aggregate `carrier`") }));
+    }
+
+    #[test]
     fn task_group_spawn_rejects_closure_capturing_shared_borrow() {
         let source = r#"
             use core.thread;
@@ -4800,6 +4873,274 @@ mod tests {
         let typed = lower(&module);
         assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
         assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn returned_closure_cannot_hide_borrow_inside_captured_struct() {
+        let source = r#"
+            struct Borrowed {
+                value: &'a i32,
+            }
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let carrier = Borrowed { value: value };
+                let callback = |offset: i32| observe(carrier.value) + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `callback` capturing aggregate `carrier` containing borrowed reference",
+            )
+        }));
+    }
+
+    #[test]
+    fn returned_aggregate_cannot_hide_closure_with_borrowed_capture() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> (fn(i32) -> i32, i32) {
+                let callback = |offset: i32| observe(value) + offset;
+                let pair = (callback, 1);
+                return pair;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `pair` capturing borrowed reference `value`",
+            )
+        }));
+    }
+
+    #[test]
+    fn returned_closure_cannot_hide_borrow_inside_generic_struct() {
+        let source = r#"
+            struct Carrier<T> {
+                value: T,
+            }
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(carrier: Carrier<&'a i32>) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(carrier.value) + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains("capturing aggregate `carrier` containing borrowed reference")
+                && detail.contains("at `.value`")
+        }));
+    }
+
+    #[test]
+    fn returned_closure_cannot_hide_borrow_inside_tuple_capture() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn observe_pair(carrier: (&'a i32, i32)) -> i32 {
+                let (value, extra) = carrier;
+                discard extra;
+                return observe(value);
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let carrier = (value, 2);
+                let callback = |offset: i32| observe_pair(carrier) + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains("capturing aggregate `carrier` containing borrowed reference")
+                && detail.contains("at `.0`")
+        }));
+    }
+
+    #[test]
+    fn returned_struct_cannot_hide_closure_with_borrowed_capture() {
+        let source = r#"
+            struct Callbacks {
+                callback: fn(i32) -> i32,
+            }
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> Callbacks {
+                let callback = |offset: i32| observe(value) + offset;
+                let callbacks = Callbacks { callback: callback };
+                return callbacks;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `make` returns closure `callbacks` capturing borrowed reference `value`",
+            )
+        }));
+    }
+
+    #[test]
+    fn returned_struct_projection_cannot_hide_closure_with_borrowed_capture() {
+        let source = r#"
+            struct Callbacks {
+                callback: fn(i32) -> i32,
+            }
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(value) + offset;
+                let callbacks = Callbacks { callback: callback };
+                return callbacks.callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains("function `make` returns closure capturing borrowed reference `value`")
+        }));
+    }
+
+    #[test]
+    fn returning_owned_closure_projection_ignores_borrowed_sibling_field() {
+        let source = r#"
+            struct Callbacks {
+                borrowed: fn(i32) -> i32,
+                owned: fn(i32) -> i32,
+            }
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(value: &'a i32, base: i32) -> fn(i32) -> i32 {
+                let borrowed = |offset: i32| observe(value) + offset;
+                let owned = |offset: i32| base + offset;
+                let callbacks = Callbacks { borrowed: borrowed, owned: owned };
+                return callbacks.owned;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn returned_array_index_tracks_the_selected_closure_capture() {
+        let source = r#"
+            fn observe(value: &'a i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn borrowed(value: &'a i32, base: i32) -> fn(i32) -> i32 {
+                let unsafe_callback = |offset: i32| observe(value) + offset;
+                let owned_callback = |offset: i32| base + offset;
+                let callbacks = [unsafe_callback, owned_callback];
+                return callbacks[0];
+            }
+            fn owned(value: &'a i32, base: i32) -> fn(i32) -> i32 {
+                let unsafe_callback = |offset: i32| observe(value) + offset;
+                let owned_callback = |offset: i32| base + offset;
+                let callbacks = [unsafe_callback, owned_callback];
+                return callbacks[1];
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "function `borrowed` returns closure capturing borrowed reference `value`",
+            )
+        }));
+        assert!(!typed
+            .reference_lifetime_violations
+            .iter()
+            .any(|detail| detail.contains("function `owned` returns closure")));
+    }
+
+    #[test]
+    fn returned_closure_with_owned_aggregate_capture_is_allowed() {
+        let source = r#"
+            struct Owned {
+                value: i32,
+            }
+            fn make(base: i32) -> fn(i32) -> i32 {
+                let carrier = Owned { value: base };
+                let callback = |offset: i32| carrier.value + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.is_empty());
+    }
+
+    #[test]
+    fn returned_closure_cannot_capture_slice_view() {
+        let source = r#"
+            fn make(items: []i32) -> fn(i32) -> i32 {
+                let callback = |offset: i32| items[0] + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains("capturing aggregate `items` containing borrowed reference")
+                && detail.contains("at `<slice>`")
+        }));
+    }
+
+    #[test]
+    fn returned_closure_reports_mutable_borrow_inside_aggregate() {
+        let source = r#"
+            struct BorrowedMut {
+                value: &'a mut i32,
+            }
+            fn observe(value: &'a mut i32) -> i32 {
+                discard value;
+                return 1;
+            }
+            fn make(carrier: BorrowedMut) -> fn(i32) -> i32 {
+                let callback = |offset: i32| observe(carrier.value) + offset;
+                return callback;
+            }
+        "#;
+        let module = parser::parse(source, "main").expect("parse");
+        let typed = lower(&module);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(typed.reference_lifetime_violations.iter().any(|detail| {
+            detail.contains(
+                "capturing aggregate `carrier` containing mutable borrowed reference at `.value`",
+            )
+        }));
     }
 
     #[test]

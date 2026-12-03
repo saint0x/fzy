@@ -38,6 +38,89 @@ fn verify_spawn_closure_shared_borrow_reports_thread_boundary_help() {
 }
 
 #[test]
+fn verify_spawn_closure_aggregate_borrow_reports_thread_boundary_help() {
+    let file_name = format!(
+        "fozzylang-spawn-closure-aggregate-borrow-{}.fzy",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(file_name);
+    std::fs::write(
+        &path,
+        "use core.thread\nstruct Borrowed { value: &'a i32 }\nfn observe(v: &'a i32) -> i32 {\n    discard v\n    return 0\n}\nfn main() -> i32 {\n    let x: i32 = 1\n    let shared: &'a i32 = x\n    let carrier = Borrowed { value: shared }\n    let worker = | | observe(carrier.value)\n    let handle = spawn(worker)\n    return join(handle)\n}\n",
+    )
+    .expect("source should be written");
+
+    let output = verify_file(&path).expect("verify should succeed with diagnostics");
+    let diagnostic = output
+        .diagnostic_details
+        .iter()
+        .find(|diag| {
+            diag.message
+                == "function `main` spawn captures aggregate `carrier` containing shared borrowed reference at `.value` across thread boundary"
+        })
+        .expect("spawn closure aggregate-borrow diagnostic should be present");
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("copy owned data out of the aggregate before spawning, or wrap the aggregate's borrowed storage in a Send/Sync-safe owned boundary type")
+    );
+    let _ = diagnostic
+        .code
+        .as_deref()
+        .expect("spawn closure aggregate-borrow diagnostic should carry stable code");
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn verify_thread_capable_aggregate_borrow_signature_help_is_stable() {
+    let file_name = format!(
+        "fozzylang-thread-aggregate-borrow-signature-{}.fzy",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(file_name);
+    std::fs::write(
+        &path,
+        "struct Borrowed { value: &'a i32 }\nasync fn relay(carrier: Borrowed) -> Borrowed {\n    return carrier\n}\nfn main() -> i32 {\n    return 0\n}\n",
+    )
+    .expect("source should be written");
+
+    let output = verify_file(&path).expect("verify should succeed with diagnostics");
+    let parameter = output
+        .diagnostic_details
+        .iter()
+        .find(|diag| {
+            diag.message
+                .contains("parameter `carrier` contains shared borrowed reference at `.value`")
+        })
+        .expect("thread-capable aggregate parameter diagnostic should be present");
+    assert_eq!(
+        parameter.help.as_deref(),
+        Some("replace borrowed aggregate fields with owned values or Send/Sync-safe handles before crossing threads")
+    );
+    let returned = output
+        .diagnostic_details
+        .iter()
+        .find(|diag| {
+            diag.message.contains(
+                "returns aggregate containing shared borrowed reference at `.value` across thread-capable boundary",
+            )
+        })
+        .expect("thread-capable aggregate return diagnostic should be present");
+    assert_eq!(
+        returned.help.as_deref(),
+        Some("return aggregate storage containing only owned values or Send/Sync-safe handles across thread boundaries")
+    );
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn verify_spawn_closure_mutable_borrow_reports_thread_boundary_help() {
     let file_name = format!(
         "fozzylang-spawn-closure-mutable-borrow-{}.fzy",

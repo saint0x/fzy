@@ -153,4 +153,149 @@ owned = verify(
 )
 assert owned["errors"] == 0, owned
 
+aggregate_capture = verify(
+    "closure_borrow_escape_aggregate_capture",
+    prefix
+    + """
+    struct Borrowed {
+        value: &'a i32,
+    }
+    fn make(value: &'a i32) -> fn(i32) -> i32 {
+        let carrier = Borrowed { value: value }
+        let callback = |offset: i32| observe(carrier.value) + offset
+        return callback
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    1,
+)
+assert any(
+    "returns closure `callback` capturing aggregate `carrier` containing borrowed reference at `.value`"
+    in message
+    for message in messages(aggregate_capture)
+), aggregate_capture
+
+aggregate_return = verify(
+    "closure_borrow_escape_aggregate_return",
+    prefix
+    + """
+    struct Callbacks {
+        callback: fn(i32) -> i32,
+    }
+    fn make(value: &'a i32) -> Callbacks {
+        let callback = |offset: i32| observe(value) + offset
+        let callbacks = Callbacks { callback: callback }
+        return callbacks
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    1,
+)
+assert any(
+    "returns closure `callbacks` capturing borrowed reference `value`" in message
+    for message in messages(aggregate_return)
+), aggregate_return
+
+projected_return = verify(
+    "closure_borrow_escape_projected_return",
+    prefix
+    + """
+    struct Callbacks {
+        callback: fn(i32) -> i32,
+    }
+    fn make(value: &'a i32) -> fn(i32) -> i32 {
+        let callback = |offset: i32| observe(value) + offset
+        let callbacks = Callbacks { callback: callback }
+        return callbacks.callback
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    1,
+)
+assert any(
+    "returns closure capturing borrowed reference `value`" in message
+    for message in messages(projected_return)
+), projected_return
+
+owned_projection = verify(
+    "closure_owned_projected_return",
+    prefix
+    + """
+    struct Callbacks {
+        borrowed: fn(i32) -> i32,
+        owned: fn(i32) -> i32,
+    }
+    fn make(value: &'a i32, base: i32) -> fn(i32) -> i32 {
+        let borrowed = |offset: i32| observe(value) + offset
+        let owned = |offset: i32| base + offset
+        let callbacks = Callbacks { borrowed: borrowed, owned: owned }
+        return callbacks.owned
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    0,
+)
+assert owned_projection["errors"] == 0, owned_projection
+
+slice_capture = verify(
+    "closure_borrow_escape_slice_capture",
+    """
+    fn make(items: []i32) -> fn(i32) -> i32 {
+        let callback = |offset: i32| items[0] + offset
+        return callback
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    1,
+)
+assert any(
+    "capturing aggregate `items` containing borrowed reference at `<slice>`" in message
+    for message in messages(slice_capture)
+), slice_capture
+
+spawn_aggregate = verify(
+    "closure_borrow_escape_spawn_aggregate",
+    """
+    use core.thread
+    struct Borrowed {
+        value: &'a i32,
+    }
+    fn observe(value: &'a i32) -> i32 {
+        discard value
+        return 1
+    }
+    fn main() -> i32 {
+        let owner: i32 = 1
+        let shared: &'a i32 = owner
+        let carrier = Borrowed { value: shared }
+        let worker = | | observe(carrier.value)
+        let handle = spawn(worker)
+        return join(handle)
+    }
+    """,
+    1,
+)
+assert any(
+    "spawn captures aggregate `carrier` containing shared borrowed reference at `.value`"
+    in message
+    for message in messages(spawn_aggregate)
+), spawn_aggregate
+
+owned_aggregate = verify(
+    "closure_owned_aggregate_capture_return",
+    """
+    struct Owned {
+        value: i32,
+    }
+    fn make(base: i32) -> fn(i32) -> i32 {
+        let carrier = Owned { value: base }
+        let callback = |offset: i32| carrier.value + offset
+        return callback
+    }
+    fn main() -> i32 { return 0 }
+    """,
+    0,
+)
+assert owned_aggregate["errors"] == 0, owned_aggregate
+
 print("compiler-memory-closure-borrow-escape-ok")
