@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::ffi::{
     callback_param_missing_adjacent_context_anchor, collect_repr_c_names,
     extern_c_import_pointer_param_missing_contract, extern_c_import_requires_unsafe,
-    extern_c_import_unstable_ffi_type, rpc_param_payload_violation, rpc_return_payload_violation,
+    extern_c_unstable_ffi_type, rpc_param_payload_violation, rpc_return_payload_violation,
 };
 use crate::unsafe_contracts::{
     unsafe_contract_is_placeholder_generated, unsafe_invariant_matches_owner,
@@ -192,13 +192,13 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
                 .with_catalog_key("verifier.extern_c_callback_requires_context_anchor"),
             );
         }
-        if let Some(detail) = extern_c_import_unstable_ffi_type(function, &repr_c_names) {
+        if let Some(detail) = extern_c_unstable_ffi_type(function, module, &repr_c_names) {
             report.diagnostics.push(
                 Diagnostic::new(
                     Severity::Error,
                     detail,
                     Some(
-                        "use only FFI-stable scalars, raw pointers, function pointers, or #[repr(C)] named types in extern C imports".to_string(),
+                        "use only FFI-stable scalars, raw pointers, function pointers, or structurally stable #[repr(C)] named types at extern C boundaries".to_string(),
                     ),
                 )
                 .with_catalog_key("verifier.extern_c_unstable_type"),
@@ -223,13 +223,27 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
                 .with_catalog_key("verifier.extern_c_import_async_unsupported"),
             );
         }
-        if let Some((param_name, ty)) = rpc_param_payload_violation(function) {
+        if let Some((param_name, violation)) = rpc_param_payload_violation(function, module) {
+            let root_ty = function
+                .params
+                .iter()
+                .find(|param| param.name == param_name.as_str())
+                .map(|param| param.ty.to_string())
+                .unwrap_or_else(|| violation.ty.clone());
+            let detail = if violation.path == root_ty {
+                String::new()
+            } else {
+                format!(
+                    "; nested path `{}` has unsupported type `{}`",
+                    violation.path, violation.ty
+                )
+            };
             report.diagnostics.push(
                 Diagnostic::new(
                     Severity::Error,
                     format!(
-                        "RPC method `{}` parameter `{}` uses unsupported payload type `{}`",
-                        function.name, param_name, ty
+                        "RPC method `{}` parameter `{}` uses unsupported payload type `{}`{}",
+                        function.name, param_name, root_ty, detail,
                     ),
                     Some(
                         "RPC payloads must cross the boundary as owned/value data; replace borrowed, pointer-like, async, or function payloads with `str`, bytes, JSON, or a typed owned struct/enum".to_string(),
@@ -238,13 +252,22 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
                 .with_catalog_key("verifier.rpc_param_payload_unsupported"),
             );
         }
-        if let Some(ty) = rpc_return_payload_violation(function) {
+        if let Some(violation) = rpc_return_payload_violation(function, module) {
+            let root_ty = function.return_type.to_string();
+            let detail = if violation.path == root_ty {
+                String::new()
+            } else {
+                format!(
+                    "; nested path `{}` has unsupported type `{}`",
+                    violation.path, violation.ty
+                )
+            };
             report.diagnostics.push(
                 Diagnostic::new(
                     Severity::Error,
                     format!(
-                        "RPC method `{}` returns unsupported payload type `{}`",
-                        function.name, ty
+                        "RPC method `{}` returns unsupported payload type `{}`{}",
+                        function.name, root_ty, detail,
                     ),
                     Some(
                         "RPC responses must return owned/value payloads; replace borrowed, pointer-like, async, or function returns with an owned response type".to_string(),

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "compiler-boundary-aggregate-borrows-pass",
+  "steps": [
+    {
+      "type": "proc_when",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/boundary_aggregate_borrows/run.py"
+      ],
+      "exit_code": 0,
+      "stdout": "compiler-boundary-aggregate-borrows-ok\n",
+      "stderr": "",
+      "times": 1
+    },
+    {
+      "type": "proc_spawn",
+      "cmd": "python3",
+      "args": [
+        "tests/fixtures/boundary_aggregate_borrows/run.py"
+      ],
+      "expect_exit": 0,
+      "expect_stdout": "compiler-boundary-aggregate-borrows-ok\n"
+    }
+  ]
+}

@@ -197,7 +197,7 @@ pub(super) fn validate_ffi_contracts(
                 symbol
             );
         }
-        if !is_ffi_stable_type(&function.return_type, repr_c_names) {
+        if !is_ffi_stable_type(&function.return_type, repr_c_names, module) {
             bail!(
                 "extern {kind} `{}` uses unstable return type `{}`",
                 symbol,
@@ -205,7 +205,7 @@ pub(super) fn validate_ffi_contracts(
             );
         }
         for param in &function.params {
-            if !is_ffi_stable_type(&param.ty, repr_c_names) {
+            if !is_ffi_stable_type(&param.ty, repr_c_names, module) {
                 bail!(
                     "extern {kind} `{}` param `{}` uses unstable type `{}`",
                     symbol,
@@ -736,7 +736,20 @@ pub(super) fn ffi_symbol_name(function: &ast::Function) -> &str {
         .unwrap_or(function.name.as_str())
 }
 
-pub(super) fn is_ffi_stable_type(ty: &ast::Type, repr_c_names: &BTreeSet<String>) -> bool {
+pub(super) fn is_ffi_stable_type(
+    ty: &ast::Type,
+    repr_c_names: &BTreeSet<String>,
+    module: &ast::Module,
+) -> bool {
+    is_ffi_stable_type_inner(ty, repr_c_names, module, &mut BTreeSet::new())
+}
+
+fn is_ffi_stable_type_inner(
+    ty: &ast::Type,
+    repr_c_names: &BTreeSet<String>,
+    module: &ast::Module,
+    visiting: &mut BTreeSet<String>,
+) -> bool {
     match ty {
         ast::Type::Never
         | ast::Type::Void
@@ -746,13 +759,39 @@ pub(super) fn is_ffi_stable_type(ty: &ast::Type, repr_c_names: &BTreeSet<String>
         | ast::Type::ISize
         | ast::Type::USize
         | ast::Type::Int { .. } => true,
-        ast::Type::Ptr { to, .. } => is_ffi_stable_type(to, repr_c_names),
-        ast::Type::Named { name, args } => args.is_empty() && repr_c_names.contains(name),
+        ast::Type::Ptr { to, .. } => is_ffi_stable_type_inner(to, repr_c_names, module, visiting),
+        ast::Type::Named { name, args } => {
+            if !args.is_empty() || !repr_c_names.contains(name) {
+                return false;
+            }
+            if !visiting.insert(name.clone()) {
+                return true;
+            }
+            let stable = module.items.iter().find_map(|item| match item {
+                ast::Item::Struct(item) if item.name == *name => {
+                    Some(item.fields.iter().all(|field| {
+                        is_ffi_stable_type_inner(&field.ty, repr_c_names, module, visiting)
+                    }))
+                }
+                ast::Item::Enum(item) if item.name == *name => {
+                    Some(item.variants.iter().all(|variant| {
+                        variant.payload.iter().all(|payload| {
+                            is_ffi_stable_type_inner(payload, repr_c_names, module, visiting)
+                        }) && variant.named_payload.iter().all(|field| {
+                            is_ffi_stable_type_inner(&field.ty, repr_c_names, module, visiting)
+                        })
+                    }))
+                }
+                _ => None,
+            });
+            visiting.remove(name);
+            stable.unwrap_or(false)
+        }
         ast::Type::Function { params, ret } => {
             params
                 .iter()
-                .all(|param| is_ffi_stable_type(param, repr_c_names))
-                && is_ffi_stable_type(ret, repr_c_names)
+                .all(|param| is_ffi_stable_type_inner(param, repr_c_names, module, visiting))
+                && is_ffi_stable_type_inner(ret, repr_c_names, module, visiting)
         }
         ast::Type::BigInt
         | ast::Type::BigUint

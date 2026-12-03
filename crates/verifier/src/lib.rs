@@ -26,6 +26,7 @@ impl VerifyReport {
     }
 }
 
+pub use ffi::{ffi_type_violation, TypeBoundaryViolation};
 pub use verify_logic::{verify, verify_with_policy};
 
 #[cfg(test)]

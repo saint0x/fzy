@@ -173,7 +173,6 @@ fn build_ffi_param_record(function: &hir::TypedFunction, param: &ast::Param) -> 
 }
 
 pub(crate) fn build_ffi_report(fir: &fir::FirModule) -> FfiReport {
-    let repr_c_names = collect_repr_c_names_for_ffi(fir);
     let imports = collect_extern_c_imports(fir)
         .into_iter()
         .map(|function| {
@@ -184,7 +183,7 @@ pub(crate) fn build_ffi_report(fir: &fir::FirModule) -> FfiReport {
                 .collect::<Vec<_>>();
             let pointer_contract_violation = ffi_pointer_param_missing_contract(function);
             let callback_anchor_violation = ffi_callback_param_missing_anchor(function);
-            let unstable_types = ffi_unstable_types(function, &repr_c_names);
+            let unstable_types = ffi_unstable_types(function, fir);
             FfiImportRecord {
                 name: function.name.clone(),
                 is_unsafe: function.is_unsafe,
@@ -218,7 +217,7 @@ pub(crate) fn build_ffi_report(fir: &fir::FirModule) -> FfiReport {
                 .iter()
                 .map(|param| build_ffi_param_record(function, param))
                 .collect::<Vec<_>>();
-            let unstable_types = ffi_unstable_types(function, &repr_c_names);
+            let unstable_types = ffi_unstable_types(function, fir);
             FfiExportRecord {
                 name: function.name.clone(),
                 is_async: function.is_async,
@@ -312,29 +311,6 @@ pub(crate) fn render_ffi_report_markdown(report: &FfiReport) -> String {
     out
 }
 
-pub(crate) fn collect_repr_c_names_for_ffi(fir: &fir::FirModule) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for (name, item) in &fir.struct_defs {
-        if item
-            .repr
-            .as_deref()
-            .is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
-        {
-            names.insert(name.clone());
-        }
-    }
-    for (name, item) in &fir.enum_defs {
-        if item
-            .repr
-            .as_deref()
-            .is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
-        {
-            names.insert(name.clone());
-        }
-    }
-    names
-}
-
 pub(crate) fn ffi_pointer_ownership_tag(name: &str) -> Option<&'static str> {
     ["_owned", "_borrowed", "_out", "_inout"]
         .into_iter()
@@ -413,39 +389,23 @@ pub(crate) fn ffi_callback_param_missing_anchor(function: &hir::TypedFunction) -
     None
 }
 
-pub(crate) fn ffi_stable_type(ty: &ast::Type, repr_c_names: &BTreeSet<String>) -> bool {
-    match ty {
-        ast::Type::Never
-        | ast::Type::Void
-        | ast::Type::Bool
-        | ast::Type::Char
-        | ast::Type::Float { .. }
-        | ast::Type::ISize
-        | ast::Type::USize
-        | ast::Type::Int { .. } => true,
-        ast::Type::Ptr { to, .. } => ffi_stable_type(to, repr_c_names),
-        ast::Type::Named { name, args } => args.is_empty() && repr_c_names.contains(name),
-        ast::Type::Function { params, ret } => {
-            params
-                .iter()
-                .all(|param| ffi_stable_type(param, repr_c_names))
-                && ffi_stable_type(ret, repr_c_names)
-        }
-        _ => false,
-    }
-}
-
 pub(crate) fn ffi_unstable_types(
     function: &hir::TypedFunction,
-    repr_c_names: &BTreeSet<String>,
+    fir: &fir::FirModule,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    if !ffi_stable_type(&function.return_type, repr_c_names) {
-        out.push(format!("return: {}", function.return_type));
+    if let Some(violation) = verifier::ffi_type_violation(fir, &function.return_type) {
+        out.push(format!(
+            "return: {} (nested path {}: {})",
+            function.return_type, violation.path, violation.ty
+        ));
     }
     for param in &function.params {
-        if !ffi_stable_type(&param.ty, repr_c_names) {
-            out.push(format!("param {}: {}", param.name, param.ty));
+        if let Some(violation) = verifier::ffi_type_violation(fir, &param.ty) {
+            out.push(format!(
+                "param {}: {} (nested path {}: {})",
+                param.name, param.ty, violation.path, violation.ty
+            ));
         }
     }
     out

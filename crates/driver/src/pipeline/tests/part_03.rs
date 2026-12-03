@@ -682,6 +682,67 @@ fn verify_rpc_borrowed_payload_diagnostic_is_snapshot_stable() {
 }
 
 #[test]
+fn verify_nested_boundary_borrows_report_field_paths() {
+    let root = std::env::temp_dir().join(format!(
+        "fozzylang-nested-boundary-borrows-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).expect("project dir should be created");
+    std::fs::write(
+        root.join("fozzy.toml"),
+        "[package]\nname=\"nested_boundary_borrows\"\nversion=\"0.1.0\"\n\n[[target.bin]]\nname=\"nested_boundary_borrows\"\npath=\"src/main.fzy\"\n",
+    )
+    .expect("manifest should be written");
+    std::fs::write(
+        root.join("src/main.fzy"),
+        "struct RpcRequest { message: &'a str }\n#[repr(C)]\nstruct Packet { view: &'a u8 }\nrpc Ping(req: RpcRequest) -> RpcRequest;\next c fn host_send(packet: Packet) -> i32;\n#[ffi_panic(abort)]\npubext c fn host_echo(packet: Packet) -> i32 { discard packet return 0 }\nfn main() -> i32 { return 0 }\n",
+    )
+    .expect("source should be written");
+
+    let artifact = compile_file(&root, BuildProfile::Verify).expect("verify should run");
+    let messages = artifact
+        .diagnostic_details
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        artifact.diagnostic_details.iter().any(|diagnostic| {
+            diagnostic.message.contains(
+                "RPC method `Ping` parameter `req` uses unsupported payload type `RpcRequest`",
+            ) && diagnostic.message.contains("RpcRequest.message")
+                && diagnostic.message.contains("&'a str")
+        }),
+        "{messages:?}"
+    );
+    assert!(artifact.diagnostic_details.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("RPC method `Ping` returns unsupported payload type `RpcRequest`")
+            && diagnostic.message.contains("RpcRequest.message")
+            && diagnostic.message.contains("&'a str")
+    }));
+    assert!(artifact.diagnostic_details.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("extern C import `host_send` parameter `packet` uses unstable type `Packet`")
+            && diagnostic.message.contains("Packet.view")
+            && diagnostic.message.contains("&'a u8")
+    }));
+    assert!(artifact.diagnostic_details.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("extern C export `host_echo` parameter `packet` uses unstable type `Packet`")
+            && diagnostic.message.contains("Packet.view")
+            && diagnostic.message.contains("&'a u8")
+    }));
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn verify_if_expression_conditional_move_diagnostic_is_snapshot_stable() {
     let file_name = format!(
         "fozzylang-memory-if-expr-conditional-move-{}.fzy",

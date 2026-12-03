@@ -17,7 +17,7 @@ Scope decisions already made:
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
 - [ ] Finish the manual-memory surface end to end: allocation families, alignment, zeroing, resizing, ownership transfer, free, null/failure behavior, provenance, double-free/use-after-free prevention, freeze interaction, unsafe boundaries, diagnostics, and both-backend ABI parity.
 - [ ] Complete the executable memory-soundness audit for moves/copies, aliases, borrows, projections, dereferences, raw pointers, slices, fixed arrays, structs/enums/tuples, collections, closures, async suspension, defer/drop, thread crossings, FFI, RPC/SSE, GPU boundaries, and manual allocation.
-- [ ] Add systematic negative regressions for remaining ABI/RPC/SSE/GPU/raw-pointer escape carriers, including nested aggregate payloads at those boundaries, plus invalid transfers, double drops, use after move/free, mutable-alias conflicts, suspension lifetime violations, ABI lifetime mismatches, and optimizer-sensitive cases.
+- [ ] Add systematic negative regressions for remaining SSE/GPU/raw-pointer escape carriers and optimizer-sensitive ABI cases, plus invalid transfers, double drops, use after move/free, mutable-alias conflicts, suspension lifetime violations, and ABI lifetime mismatches.
 - [ ] Finish fixed-array and aggregate semantics beyond the current scalar/SIMD snapshot batch: contextual element typing, checked layout arithmetic, computed struct/array fields, nested aggregates, compound lvalues, non-copy values, slices, collections, and all escape/lifetime paths.
 
 ## P0: One canonical native semantic path

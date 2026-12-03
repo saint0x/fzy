@@ -360,6 +360,132 @@ fn rpc_boundary_allows_owned_value_payloads() {
 }
 
 #[test]
+fn rpc_boundary_rejects_borrow_hidden_in_named_payloads() {
+    let mut module = base_module();
+    module.struct_defs.insert(
+        "PingRequest".to_string(),
+        ast::Struct {
+            name: "PingRequest".to_string(),
+            generics: Vec::new(),
+            fields: vec![ast::Field {
+                name: "message".to_string(),
+                ty: ast::Type::Ref {
+                    mutable: false,
+                    lifetime: None,
+                    to: Box::new(ast::Type::Str),
+                },
+            }],
+            repr: None,
+            is_pub: false,
+        },
+    );
+    module.typed_functions = vec![rpc_function(
+        "Ping",
+        vec![ast::Param {
+            name: "req".to_string(),
+            ty: ast::Type::Named {
+                name: "PingRequest".to_string(),
+                args: Vec::new(),
+            },
+        }],
+        ast::Type::Int {
+            signed: true,
+            bits: 32,
+        },
+    )];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.message.contains("RPC method `Ping` parameter `req`")
+            && d.message.contains("PingRequest.message")
+            && d.message.contains("&str")
+    }));
+}
+
+#[test]
+fn rpc_boundary_rejects_borrow_hidden_in_named_response() {
+    let mut module = base_module();
+    module.struct_defs.insert(
+        "PingReply".to_string(),
+        ast::Struct {
+            name: "PingReply".to_string(),
+            generics: Vec::new(),
+            fields: vec![ast::Field {
+                name: "message".to_string(),
+                ty: ast::Type::Ref {
+                    mutable: false,
+                    lifetime: None,
+                    to: Box::new(ast::Type::Str),
+                },
+            }],
+            repr: None,
+            is_pub: false,
+        },
+    );
+    module.typed_functions = vec![rpc_function(
+        "Ping",
+        vec![],
+        ast::Type::Named {
+            name: "PingReply".to_string(),
+            args: Vec::new(),
+        },
+    )];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.message
+            .contains("RPC method `Ping` returns unsupported payload type")
+            && d.message.contains("PingReply.message")
+            && d.message.contains("&str")
+    }));
+}
+
+#[test]
+fn extern_c_boundary_rejects_borrow_hidden_in_repr_c_payload() {
+    let mut module = base_module();
+    module.struct_defs.insert(
+        "Packet".to_string(),
+        ast::Struct {
+            name: "Packet".to_string(),
+            generics: Vec::new(),
+            fields: vec![ast::Field {
+                name: "view".to_string(),
+                ty: ast::Type::Ref {
+                    mutable: false,
+                    lifetime: None,
+                    to: Box::new(ast::Type::Int {
+                        signed: false,
+                        bits: 8,
+                    }),
+                },
+            }],
+            repr: Some("C".to_string()),
+            is_pub: false,
+        },
+    );
+    module.typed_functions = vec![extern_c_function(
+        "host_send",
+        vec![ast::Param {
+            name: "packet".to_string(),
+            ty: ast::Type::Named {
+                name: "Packet".to_string(),
+                args: Vec::new(),
+            },
+        }],
+        ast::Type::Void,
+        false,
+    )];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.message
+            .contains("extern C import `host_send` parameter `packet`")
+            && d.message.contains("Packet.view")
+            && d.message.contains("&u8")
+    }));
+}
+
+#[test]
 fn pure_helper_module_without_effects_does_not_warn() {
     let module = fir::FirModule {
         name: "m".to_string(),
