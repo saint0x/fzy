@@ -493,13 +493,10 @@ pub(crate) fn lower_impl(module: &Module) -> TypedModule {
     let repr_c_layout_items = module
         .items
         .iter()
-        .filter(|item| {
-            matches!(
-                item,
-                ast::Item::Struct(ast::Struct { repr: Some(repr), .. })
-                    | ast::Item::Enum(ast::Enum { repr: Some(repr), .. })
-                    if repr.to_ascii_lowercase().contains('c')
-            )
+        .filter(|item| match item {
+            ast::Item::Struct(item) => ast::is_repr_c(item.repr.as_deref()),
+            ast::Item::Enum(item) => ast::is_repr_c(item.repr.as_deref()),
+            _ => false,
         })
         .count();
     let generic_instantiations = collect_generic_instantiations(module);

@@ -207,7 +207,7 @@ fn build_sync_export(
 fn collect_repr_c_types(fir: &fir::FirModule) -> Result<BTreeMap<String, NativeFfiType>> {
     let mut out = BTreeMap::new();
     for item in fir.struct_defs.values() {
-        if !is_repr_c(item.repr.as_deref()) {
+        if !ast::is_repr_c(item.repr.as_deref()) {
             continue;
         }
         let mut fields = Vec::with_capacity(item.fields.len());
@@ -234,7 +234,7 @@ fn collect_repr_c_types(fir: &fir::FirModule) -> Result<BTreeMap<String, NativeF
         );
     }
     for item in fir.enum_defs.values() {
-        if !is_repr_c(item.repr.as_deref()) {
+        if !ast::is_repr_c(item.repr.as_deref()) {
             continue;
         }
         if item
@@ -284,21 +284,7 @@ fn native_ffi_type_for_signature(
 }
 
 fn ensure_repr_c_field_supported(ty: &ast::Type) -> Option<()> {
-    match ty {
-        ast::Type::Void
-        | ast::Type::Bool
-        | ast::Type::Char
-        | ast::Type::ISize
-        | ast::Type::USize
-        | ast::Type::Int { .. }
-        | ast::Type::Float { .. }
-        | ast::Type::Ptr { .. } => Some(()),
-        _ => None,
-    }
-}
-
-fn is_repr_c(repr: Option<&str>) -> bool {
-    repr.is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
+    ast::is_repr_c_field_type(ty).then_some(())
 }
 
 pub(crate) fn collect_sync_repr_c_type_names(

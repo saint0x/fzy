@@ -148,7 +148,7 @@ pub fn verify_with_policy(module: &FirModule, policy: VerifyPolicy) -> VerifyRep
 
     let repr_c_names = collect_repr_c_names(module);
     for function in module.verifier_functions() {
-        if extern_c_import_requires_unsafe(function) {
+        if extern_c_import_requires_unsafe(function, module) {
             report.diagnostics.push(Diagnostic::new(
                 Severity::Error,
                 format!(

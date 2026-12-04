@@ -61,7 +61,7 @@ Every supported item below still needs explicit parse/HIR/verification/native ex
 - [ ] Closures and lexical capture: capture mode, mutation, moves, lifetime-carrying callable types plus async/ABI escape carriers, environment layout, drops, and both-backend parity.
 - [ ] Async/await, task groups, spawn/join, bounded concurrency, task-local context, cancellation, cleanup, and native-versus-deterministic semantics.
 - [ ] `defer`, explicit allocation/free, borrowed references, raw pointers, unsafe functions/blocks, and pre/postconditions across every exit and failure path.
-- [ ] Capability declarations and grants, RPC declarations, C imports/exports, and `repr(C)` layout/ABI validation.
+- [ ] Capability declarations and grants, remaining RPC and C import/export contracts, and `repr(C)` work beyond the exact scalar/raw-pointer struct plus fieldless-enum ABI subset.
 - [ ] Option/Result public helpers and exact production contracts.
 - [ ] Vec, Map, Set, Deque, and Ring constructors, mutation, iteration, bounds, capacity, allocation, concurrency, serialization, and failure contracts.
 - [ ] SIMD phase-one operations and arbitrary ABI crossings: either implement each supported crossing deliberately or reject it consistently with precise diagnostics. Cover SSE2 on x86_64 and NEON on ARM64 through clean Linux/macOS adapters.

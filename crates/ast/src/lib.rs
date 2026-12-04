@@ -38,6 +38,29 @@ pub enum Item {
     Test(TestBlock),
 }
 
+pub fn is_repr_c(repr: Option<&str>) -> bool {
+    let Some(repr) = repr else {
+        return false;
+    };
+    let mut components = repr
+        .split(',')
+        .map(str::trim)
+        .filter(|component| !component.is_empty());
+    components
+        .next()
+        .is_some_and(|component| component.eq_ignore_ascii_case("c"))
+        && components.next().is_none()
+}
+
+pub fn is_repr_c_field_type(ty: &Type) -> bool {
+    match ty {
+        Type::Bool | Type::Char | Type::ISize | Type::USize | Type::Ptr { .. } => true,
+        Type::Int { bits, .. } => matches!(bits, 8 | 16 | 32 | 64 | 128),
+        Type::Float { bits } => matches!(bits, 32 | 64),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TypeAlias {
     pub name: String,

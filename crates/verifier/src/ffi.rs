@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct TypeBoundaryViolation {
     pub path: String,
     pub ty: String,
+    pub reason: Option<String>,
 }
 
 pub fn ffi_type_violation(
@@ -20,14 +21,82 @@ pub fn ffi_type_violation(
     )
 }
 
-pub(crate) fn extern_c_import_requires_unsafe(function: VerifierFunction<'_>) -> bool {
+pub(crate) fn extern_c_import_requires_unsafe(
+    function: VerifierFunction<'_>,
+    module: &fir::FirModule,
+) -> bool {
     is_extern_c_import(function)
         && !function.is_unsafe
-        && (function.return_type.is_pointer_like()
+        && (ffi_type_requires_unsafe(function.return_type, module, &mut BTreeSet::new())
             || function
                 .params
                 .iter()
-                .any(|param| param.ty.is_pointer_like()))
+                .any(|param| ffi_type_requires_unsafe(&param.ty, module, &mut BTreeSet::new())))
+}
+
+fn ffi_type_requires_unsafe(
+    ty: &ast::Type,
+    module: &fir::FirModule,
+    visiting: &mut BTreeSet<String>,
+) -> bool {
+    match ty {
+        ast::Type::Ptr { .. } | ast::Type::Ref { .. } | ast::Type::Slice(_) => true,
+        ast::Type::Function { params, ret } => {
+            params
+                .iter()
+                .any(|param| ffi_type_requires_unsafe(param, module, visiting))
+                || ffi_type_requires_unsafe(ret, module, visiting)
+        }
+        ast::Type::Named { name, args } => {
+            if args
+                .iter()
+                .any(|arg| ffi_type_requires_unsafe(arg, module, visiting))
+            {
+                return true;
+            }
+            let key = ty.to_string();
+            if !visiting.insert(key.clone()) {
+                return false;
+            }
+            let requires_unsafe = module.struct_defs.get(name).is_some_and(|item| {
+                item.fields
+                    .iter()
+                    .any(|field| ffi_type_requires_unsafe(&field.ty, module, visiting))
+            }) || module.enum_defs.get(name).is_some_and(|item| {
+                item.variants.iter().any(|variant| {
+                    variant
+                        .payload
+                        .iter()
+                        .any(|payload| ffi_type_requires_unsafe(payload, module, visiting))
+                        || variant
+                            .named_payload
+                            .iter()
+                            .any(|field| ffi_type_requires_unsafe(&field.ty, module, visiting))
+                })
+            });
+            visiting.remove(&key);
+            requires_unsafe
+        }
+        ast::Type::Array { elem, .. }
+        | ast::Type::Option(elem)
+        | ast::Type::Vec(elem)
+        | ast::Type::Set(elem)
+        | ast::Type::Deque(elem)
+        | ast::Type::Ring(elem)
+        | ast::Type::Future(elem) => ffi_type_requires_unsafe(elem, module, visiting),
+        ast::Type::Result { ok, err } => {
+            ffi_type_requires_unsafe(ok, module, visiting)
+                || ffi_type_requires_unsafe(err, module, visiting)
+        }
+        ast::Type::Map { key, value } => {
+            ffi_type_requires_unsafe(key, module, visiting)
+                || ffi_type_requires_unsafe(value, module, visiting)
+        }
+        ast::Type::Tuple(items) => items
+            .iter()
+            .any(|item| ffi_type_requires_unsafe(item, module, visiting)),
+        _ => false,
+    }
 }
 
 pub(crate) fn extern_c_import_pointer_param_missing_contract(
@@ -45,7 +114,7 @@ pub(crate) fn extern_c_import_pointer_param_missing_contract(
             || param.name.ends_with("_out")
             || param.name.ends_with("_inout");
         let ctx_param = param.name.ends_with("_ctx") || param.name.ends_with("_context");
-        if (!tagged && !ctx_param) || (!ctx_param && !has_len_pair(function, &param.name)) {
+        if !ctx_param && (!tagged || !has_len_pair(function, &param.name)) {
             return Some(param.name.as_str());
         }
     }
@@ -89,20 +158,12 @@ fn is_callback_param(ty: &ast::Type) -> bool {
 pub(crate) fn collect_repr_c_names(module: &fir::FirModule) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for (name, item) in &module.struct_defs {
-        if item
-            .repr
-            .as_deref()
-            .is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
-        {
+        if ast::is_repr_c(item.repr.as_deref()) {
             names.insert(name.clone());
         }
     }
     for (name, item) in &module.enum_defs {
-        if item
-            .repr
-            .as_deref()
-            .is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
-        {
+        if ast::is_repr_c(item.repr.as_deref()) {
             names.insert(name.clone());
         }
     }
@@ -123,20 +184,13 @@ pub(crate) fn extern_c_unstable_ffi_type(
         "import"
     };
     if let Some(violation) = find_ffi_type_violation(
-        &function.return_type,
+        function.return_type,
         module,
         repr_c_names,
         &function.return_type.to_string(),
         &mut BTreeSet::new(),
     ) {
-        let detail = if violation.path == function.return_type.to_string() {
-            String::new()
-        } else {
-            format!(
-                "; nested path `{}` has unstable type `{}`",
-                violation.path, violation.ty
-            )
-        };
+        let detail = ffi_violation_detail(&violation, &function.return_type.to_string());
         return Some(format!(
             "extern C {boundary_kind} `{}` uses unstable return type `{}`{}",
             function.name, function.return_type, detail
@@ -150,14 +204,7 @@ pub(crate) fn extern_c_unstable_ffi_type(
             &param.ty.to_string(),
             &mut BTreeSet::new(),
         ) {
-            let detail = if violation.path == param.ty.to_string() {
-                String::new()
-            } else {
-                format!(
-                    "; nested path `{}` has unstable type `{}`",
-                    violation.path, violation.ty
-                )
-            };
+            let detail = ffi_violation_detail(&violation, &param.ty.to_string());
             return Some(format!(
                 "extern C {boundary_kind} `{}` parameter `{}` uses unstable type `{}`{}",
                 function.name, param.name, param.ty, detail
@@ -201,7 +248,7 @@ pub(crate) fn rpc_return_payload_violation(
         return None;
     }
     rpc_payload_violation(
-        &function.return_type,
+        function.return_type,
         module,
         &function.return_type.to_string(),
         &mut BTreeSet::new(),
@@ -237,41 +284,28 @@ fn find_ffi_type_violation(
             }
             let violation = if let Some(item) = module.struct_defs.get(name) {
                 item.fields.iter().find_map(|field| {
-                    find_ffi_type_violation(
-                        &field.ty,
-                        module,
-                        repr_c_names,
-                        &format!("{path}.{}", field.name),
-                        visiting,
-                    )
+                    (!ast::is_repr_c_field_type(&field.ty)).then(|| TypeBoundaryViolation {
+                        path: format!("{path}.{}", field.name),
+                        ty: field.ty.to_string(),
+                        reason: Some(format!(
+                            "repr(C) struct fields support only fixed-width scalar values and raw pointers; `{}` has unsupported field type `{}`",
+                            item.name, field.ty
+                        )),
+                    })
                 })
             } else if let Some(item) = module.enum_defs.get(name) {
-                item.variants.iter().find_map(|variant| {
-                    variant
-                        .payload
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, payload)| {
-                            find_ffi_type_violation(
-                                payload,
-                                module,
-                                repr_c_names,
-                                &format!("{path}::{}[{index}]", variant.name),
-                                visiting,
-                            )
-                        })
-                        .or_else(|| {
-                            variant.named_payload.iter().find_map(|field| {
-                                find_ffi_type_violation(
-                                    &field.ty,
-                                    module,
-                                    repr_c_names,
-                                    &format!("{path}::{}.{}", variant.name, field.name),
-                                    visiting,
-                                )
-                            })
-                        })
-                })
+                item.variants
+                    .iter()
+                    .find(|variant| {
+                        !variant.payload.is_empty() || !variant.named_payload.is_empty()
+                    })
+                    .map(|_| TypeBoundaryViolation {
+                        path: path.to_string(),
+                        ty: ty.to_string(),
+                        reason: Some(format!(
+                            "repr(C) enum `{name}` has payload variants; only C-style fieldless enums are supported"
+                        )),
+                    })
             } else {
                 boundary_violation(path, ty)
             };
@@ -402,7 +436,22 @@ fn boundary_violation(path: &str, ty: &ast::Type) -> Option<TypeBoundaryViolatio
     Some(TypeBoundaryViolation {
         path: path.to_string(),
         ty: ty.to_string(),
+        reason: None,
     })
+}
+
+fn ffi_violation_detail(violation: &TypeBoundaryViolation, root_type: &str) -> String {
+    let nested = (violation.path != root_type).then(|| {
+        format!(
+            "nested path `{}` has unstable type `{}`",
+            violation.path, violation.ty
+        )
+    });
+    nested
+        .into_iter()
+        .chain(violation.reason.iter().cloned())
+        .map(|detail| format!("; {detail}"))
+        .collect()
 }
 
 fn generic_bindings(

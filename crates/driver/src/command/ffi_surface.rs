@@ -84,7 +84,7 @@ pub(super) fn render_repr_c_type_defs(
     let mut out = String::new();
     for item in &module.items {
         match item {
-            ast::Item::Struct(item) if is_repr_c(item.repr.as_deref()) => {
+            ast::Item::Struct(item) if ast::is_repr_c(item.repr.as_deref()) => {
                 let c_name = repr_c_aliases
                     .get(&item.name)
                     .cloned()
@@ -99,7 +99,7 @@ pub(super) fn render_repr_c_type_defs(
                 }
                 out.push_str(&format!("}} {};\n\n", c_name));
             }
-            ast::Item::Enum(item) if is_repr_c(item.repr.as_deref()) => {
+            ast::Item::Enum(item) if ast::is_repr_c(item.repr.as_deref()) => {
                 let c_name = repr_c_aliases
                     .get(&item.name)
                     .cloned()
@@ -296,7 +296,7 @@ pub(super) fn collect_repr_c_layouts(module: &ast::Module) -> Result<Vec<ReprCLa
     let mut layouts = Vec::new();
     for item in &module.items {
         match item {
-            ast::Item::Struct(item) if is_repr_c(item.repr.as_deref()) => {
+            ast::Item::Struct(item) if ast::is_repr_c(item.repr.as_deref()) => {
                 let mut offset = 0usize;
                 let mut struct_align = 1usize;
                 let mut fields = Vec::with_capacity(item.fields.len());
@@ -309,7 +309,13 @@ pub(super) fn collect_repr_c_layouts(module: &ast::Module) -> Result<Vec<ReprCLa
                             field.ty
                         )
                     })?;
-                    let field_offset = align_up(offset, align);
+                    let field_offset = checked_align_up(offset, align).ok_or_else(|| {
+                        anyhow!(
+                            "repr(C) struct `{}` layout overflows while aligning field `{}`",
+                            item.name,
+                            field.name
+                        )
+                    })?;
                     fields.push(ReprCFieldLayout {
                         name: field.name.clone(),
                         ty: field.ty.clone(),
@@ -317,10 +323,18 @@ pub(super) fn collect_repr_c_layouts(module: &ast::Module) -> Result<Vec<ReprCLa
                         size,
                         align,
                     });
-                    offset = field_offset + size;
+                    offset = field_offset.checked_add(size).ok_or_else(|| {
+                        anyhow!(
+                            "repr(C) struct `{}` layout overflows while sizing field `{}`",
+                            item.name,
+                            field.name
+                        )
+                    })?;
                     struct_align = struct_align.max(align);
                 }
-                let size = align_up(offset, struct_align);
+                let size = checked_align_up(offset, struct_align).ok_or_else(|| {
+                    anyhow!("repr(C) struct `{}` final layout size overflows", item.name)
+                })?;
                 layouts.push(ReprCLayout {
                     name: item.name.clone(),
                     kind: "struct",
@@ -331,11 +345,11 @@ pub(super) fn collect_repr_c_layouts(module: &ast::Module) -> Result<Vec<ReprCLa
                     storage: None,
                 });
             }
-            ast::Item::Enum(item) if is_repr_c(item.repr.as_deref()) => {
+            ast::Item::Enum(item) if ast::is_repr_c(item.repr.as_deref()) => {
                 if item
                     .variants
                     .iter()
-                    .any(|variant| !variant.payload.is_empty())
+                    .any(|variant| !variant.payload.is_empty() || !variant.named_payload.is_empty())
                 {
                     bail!(
                         "repr(C) enum `{}` has payload variants; only C-style fieldless enums are supported",
@@ -364,10 +378,6 @@ pub(super) fn collect_repr_c_layouts(module: &ast::Module) -> Result<Vec<ReprCLa
         }
     }
     Ok(layouts)
-}
-
-pub(super) fn is_repr_c(repr: Option<&str>) -> bool {
-    repr.is_some_and(|repr| repr.to_ascii_lowercase().contains('c'))
 }
 
 pub(super) fn abi_identity_fields() -> (String, String, String) {
@@ -414,19 +424,18 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 
 pub(super) fn ffi_type_layout(ty: &ast::Type) -> Option<(usize, usize)> {
     match ty {
-        ast::Type::Void => Some((0, 1)),
         ast::Type::Bool => Some((1, 1)),
         ast::Type::Char => Some((4, 4)),
         ast::Type::ISize | ast::Type::USize => {
             Some((std::mem::size_of::<usize>(), std::mem::align_of::<usize>()))
         }
-        ast::Type::Int { bits, .. } => {
+        ast::Type::Int { bits, .. } if matches!(bits, 8 | 16 | 32 | 64 | 128) => {
             let bytes = (*bits as usize) / 8;
-            Some((bytes.max(1), bytes.max(1)))
+            Some((bytes, bytes))
         }
-        ast::Type::Float { bits } => {
+        ast::Type::Float { bits } if matches!(bits, 32 | 64) => {
             let bytes = (*bits as usize) / 8;
-            Some((bytes.max(1), bytes.max(1)))
+            Some((bytes, bytes))
         }
         ast::Type::Ptr { .. } => {
             Some((std::mem::size_of::<usize>(), std::mem::align_of::<usize>()))
@@ -435,15 +444,15 @@ pub(super) fn ffi_type_layout(ty: &ast::Type) -> Option<(usize, usize)> {
     }
 }
 
-pub(super) fn align_up(value: usize, align: usize) -> usize {
+pub(super) fn checked_align_up(value: usize, align: usize) -> Option<usize> {
     if align == 0 {
-        return value;
+        return Some(value);
     }
     let rem = value % align;
     if rem == 0 {
-        value
+        Some(value)
     } else {
-        value + (align - rem)
+        value.checked_add(align - rem)
     }
 }
 
@@ -768,12 +777,17 @@ fn is_ffi_stable_type_inner(
                 return true;
             }
             let stable = module.items.iter().find_map(|item| match item {
-                ast::Item::Struct(item) if item.name == *name => {
-                    Some(item.fields.iter().all(|field| {
-                        is_ffi_stable_type_inner(&field.ty, repr_c_names, module, visiting)
-                    }))
-                }
+                ast::Item::Struct(item) if item.name == *name => Some(
+                    item.fields
+                        .iter()
+                        .all(|field| ast::is_repr_c_field_type(&field.ty)),
+                ),
                 ast::Item::Enum(item) if item.name == *name => {
+                    if item.variants.iter().any(|variant| {
+                        !variant.payload.is_empty() || !variant.named_payload.is_empty()
+                    }) {
+                        return Some(false);
+                    }
                     Some(item.variants.iter().all(|variant| {
                         variant.payload.iter().all(|payload| {
                             is_ffi_stable_type_inner(payload, repr_c_names, module, visiting)

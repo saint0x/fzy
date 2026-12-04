@@ -123,9 +123,11 @@ Embedding contract:
 
 ## `repr(C)` Layout Validation
 `repr(C)` layout entries are emitted in ABI manifests for validated structs/enums.
-- Structs: size/align computed with C-style field alignment.
+- The stable marker is exactly `#[repr(C)]`; unrelated or combined repr components are not treated as the C ABI contract.
+- Structs: size/align computed with checked C-style field alignment for supported fixed-width scalar and raw-pointer fields.
+- A raw pointer hidden in a supported struct still makes a C import unsafe; wrapping it in `repr(C)` does not bypass the unsafe boundary.
 - Enums: C-style fieldless enums only.
-- Unsupported `repr(C)` payload layouts are rejected.
+- Tuple and named enum payloads, void/callback fields, nested by-value aggregates, unsupported scalar widths, and overflowing layouts are rejected before header or native artifact emission.
 
 ## Production Matrix Gate
 Run the canonical ship gate (includes compiler/workspace/FFI + host-backed C interop matrix):

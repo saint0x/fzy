@@ -71,7 +71,10 @@
 ## FFI Boundary Rules
 
 - Only FFI-stable types are accepted.
-- `repr(C)` layout checks are required for stable struct/enum layouts.
+- The stable aggregate marker is exactly `#[repr(C)]`; similarly named or combined repr components are not C ABI contracts.
+- `repr(C)` struct fields are limited to the shipped fixed-width scalar and raw-pointer field contract, with checked layout arithmetic. Nested by-value aggregates, void/callback fields, and unsupported scalar widths fail closed.
+- Raw pointers nested in supported `repr(C)` structs are discovered structurally and require `ext unsafe c fn` imports. Field-level ownership-transfer metadata remains part of the unfinished raw-pointer boundary audit.
+- `repr(C)` enums are fieldless C-style enums; tuple and named payload variants are rejected consistently by verification, audit, headers, and native export generation.
 - Callback parameters require explicit context parameter (`*_ctx` or `*_context`) for lifetime anchoring.
 
 ## Unsafe Islands

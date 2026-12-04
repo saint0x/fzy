@@ -396,15 +396,30 @@ pub(crate) fn ffi_unstable_types(
     let mut out = Vec::new();
     if let Some(violation) = verifier::ffi_type_violation(fir, &function.return_type) {
         out.push(format!(
-            "return: {} (nested path {}: {})",
-            function.return_type, violation.path, violation.ty
+            "return: {} (nested path {}: {}{})",
+            function.return_type,
+            violation.path,
+            violation.ty,
+            violation
+                .reason
+                .as_deref()
+                .map(|reason| format!("; {reason}"))
+                .unwrap_or_default()
         ));
     }
     for param in &function.params {
         if let Some(violation) = verifier::ffi_type_violation(fir, &param.ty) {
             out.push(format!(
-                "param {}: {} (nested path {}: {})",
-                param.name, param.ty, violation.path, violation.ty
+                "param {}: {} (nested path {}: {}{})",
+                param.name,
+                param.ty,
+                violation.path,
+                violation.ty,
+                violation
+                    .reason
+                    .as_deref()
+                    .map(|reason| format!("; {reason}"))
+                    .unwrap_or_default()
             ));
         }
     }

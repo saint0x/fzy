@@ -1024,6 +1024,71 @@ mod tests {
     }
 
     #[test]
+    fn headers_command_rejects_named_payload_repr_c_enums() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos();
+        let source =
+            std::env::temp_dir().join(format!("fozzylang-headers-payload-enum-{suffix}.fzy"));
+        std::fs::write(
+            &source,
+            "#[repr(C)]\nenum Event { Data { value: i32 }, Idle }\n#[ffi_panic(abort)]\npubext c fn send(event: Event) -> i32 { discard event return 0 }\n",
+        )
+        .expect("source should be written");
+
+        let error = run(
+            Command::Headers {
+                path: source.clone(),
+                output: None,
+            },
+            Format::Text,
+        )
+        .expect_err("headers command should reject repr(C) enum payloads");
+        let rendered = format!("{error:#}");
+        assert!(rendered.contains("repr(C) enum `Event` has payload variants"));
+        assert!(rendered.contains("only C-style fieldless enums are supported"));
+
+        let _ = std::fs::remove_file(source);
+    }
+
+    #[test]
+    fn headers_command_rejects_void_repr_c_struct_fields() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos();
+        let source =
+            std::env::temp_dir().join(format!("fozzylang-headers-void-field-{suffix}.fzy"));
+        std::fs::write(
+            &source,
+            "#[repr(C)]\nstruct Invalid { field: void }\n#[ffi_panic(abort)]\npubext c fn send(value: Invalid) -> i32 { discard value return 0 }\n",
+        )
+        .expect("source should be written");
+
+        let error = run(
+            Command::Headers {
+                path: source.clone(),
+                output: None,
+            },
+            Format::Text,
+        )
+        .expect_err("headers command should reject void repr(C) fields");
+        let rendered = format!("{error:#}");
+        assert!(rendered.contains("repr(C) struct `Invalid` field `field`"));
+        assert!(rendered.contains("unsupported layout type `void`"));
+
+        let _ = std::fs::remove_file(source);
+    }
+
+    #[test]
+    fn repr_c_layout_alignment_fails_closed_on_overflow() {
+        assert_eq!(checked_align_up(8, 8), Some(8));
+        assert_eq!(checked_align_up(9, 8), Some(16));
+        assert_eq!(checked_align_up(usize::MAX, 2), None);
+    }
+
+    #[test]
     fn build_lib_abi_manifest_includes_repr_c_return_field_metadata() {
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

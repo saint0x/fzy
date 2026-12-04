@@ -486,6 +486,316 @@ fn extern_c_boundary_rejects_borrow_hidden_in_repr_c_payload() {
 }
 
 #[test]
+fn extern_c_boundary_rejects_repr_c_enum_payloads() {
+    let mut module = base_module();
+    module.enum_defs.insert(
+        "Event".to_string(),
+        ast::Enum {
+            name: "Event".to_string(),
+            generics: Vec::new(),
+            variants: vec![
+                ast::Variant {
+                    name: "Data".to_string(),
+                    payload: Vec::new(),
+                    named_payload: vec![ast::Field {
+                        name: "value".to_string(),
+                        ty: ast::Type::Int {
+                            signed: true,
+                            bits: 32,
+                        },
+                    }],
+                },
+                ast::Variant {
+                    name: "Idle".to_string(),
+                    payload: Vec::new(),
+                    named_payload: Vec::new(),
+                },
+            ],
+            repr: Some("C".to_string()),
+            is_pub: false,
+        },
+    );
+    module.typed_functions = vec![extern_c_function(
+        "host_event",
+        vec![ast::Param {
+            name: "event".to_string(),
+            ty: ast::Type::Named {
+                name: "Event".to_string(),
+                args: Vec::new(),
+            },
+        }],
+        ast::Type::Int {
+            signed: true,
+            bits: 32,
+        },
+        false,
+    )];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("extern C import `host_event` parameter `event`")
+            && diagnostic.message.contains("repr(C) enum `Event`")
+            && diagnostic.message.contains("fieldless enums")
+    }));
+}
+
+#[test]
+fn extern_c_boundary_allows_fieldless_repr_c_enums() {
+    let mut module = base_module();
+    module.enum_defs.insert(
+        "Mode".to_string(),
+        ast::Enum {
+            name: "Mode".to_string(),
+            generics: Vec::new(),
+            variants: vec![
+                ast::Variant {
+                    name: "Ready".to_string(),
+                    payload: Vec::new(),
+                    named_payload: Vec::new(),
+                },
+                ast::Variant {
+                    name: "Busy".to_string(),
+                    payload: Vec::new(),
+                    named_payload: Vec::new(),
+                },
+            ],
+            repr: Some("C".to_string()),
+            is_pub: false,
+        },
+    );
+    module.typed_functions = vec![extern_c_function(
+        "host_mode",
+        vec![ast::Param {
+            name: "mode".to_string(),
+            ty: ast::Type::Named {
+                name: "Mode".to_string(),
+                args: Vec::new(),
+            },
+        }],
+        ast::Type::Int {
+            signed: true,
+            bits: 32,
+        },
+        false,
+    )];
+
+    let report = verify(&module);
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic.message.contains("extern C import `host_mode`") }));
+}
+
+#[test]
+fn extern_c_boundary_requires_exact_repr_c_component() {
+    let mut module = base_module();
+    for (name, repr) in [("PackedOnly", "packed"), ("PackedC", "C, packed")] {
+        module.struct_defs.insert(
+            name.to_string(),
+            ast::Struct {
+                name: name.to_string(),
+                generics: Vec::new(),
+                fields: vec![ast::Field {
+                    name: "value".to_string(),
+                    ty: ast::Type::Int {
+                        signed: true,
+                        bits: 32,
+                    },
+                }],
+                repr: Some(repr.to_string()),
+                is_pub: false,
+            },
+        );
+    }
+    module.typed_functions = vec![
+        extern_c_function(
+            "host_packed",
+            vec![ast::Param {
+                name: "value".to_string(),
+                ty: ast::Type::Named {
+                    name: "PackedOnly".to_string(),
+                    args: Vec::new(),
+                },
+            }],
+            ast::Type::Void,
+            false,
+        ),
+        extern_c_function(
+            "host_packed_c",
+            vec![ast::Param {
+                name: "value".to_string(),
+                ty: ast::Type::Named {
+                    name: "PackedC".to_string(),
+                    args: Vec::new(),
+                },
+            }],
+            ast::Type::Void,
+            false,
+        ),
+    ];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.message.contains(
+            "extern C import `host_packed` parameter `value` uses unstable type `PackedOnly`",
+        )
+    }));
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.message.contains(
+            "extern C import `host_packed_c` parameter `value` uses unstable type `PackedC`",
+        )
+    }));
+}
+
+#[test]
+fn extern_c_boundary_rejects_unsupported_repr_c_struct_fields() {
+    let mut module = base_module();
+    module.struct_defs.insert(
+        "Inner".to_string(),
+        ast::Struct {
+            name: "Inner".to_string(),
+            generics: Vec::new(),
+            fields: vec![ast::Field {
+                name: "value".to_string(),
+                ty: ast::Type::Int {
+                    signed: true,
+                    bits: 32,
+                },
+            }],
+            repr: Some("C".to_string()),
+            is_pub: false,
+        },
+    );
+    for (name, field_ty) in [
+        (
+            "Nested",
+            ast::Type::Named {
+                name: "Inner".to_string(),
+                args: Vec::new(),
+            },
+        ),
+        ("VoidField", ast::Type::Void),
+        (
+            "CallbackField",
+            ast::Type::Function {
+                params: vec![ast::Type::Int {
+                    signed: true,
+                    bits: 32,
+                }],
+                ret: Box::new(ast::Type::Int {
+                    signed: true,
+                    bits: 32,
+                }),
+            },
+        ),
+    ] {
+        module.struct_defs.insert(
+            name.to_string(),
+            ast::Struct {
+                name: name.to_string(),
+                generics: Vec::new(),
+                fields: vec![ast::Field {
+                    name: "field".to_string(),
+                    ty: field_ty,
+                }],
+                repr: Some("C".to_string()),
+                is_pub: false,
+            },
+        );
+    }
+    module.typed_functions = ["Nested", "VoidField", "CallbackField"]
+        .into_iter()
+        .map(|name| {
+            extern_c_function(
+                &format!("host_{}", name.to_ascii_lowercase()),
+                vec![ast::Param {
+                    name: "value".to_string(),
+                    ty: ast::Type::Named {
+                        name: name.to_string(),
+                        args: Vec::new(),
+                    },
+                }],
+                ast::Type::Void,
+                false,
+            )
+        })
+        .collect();
+
+    let report = verify(&module);
+    for name in ["Nested", "VoidField", "CallbackField"] {
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains(&format!(
+                "extern C import `host_{}` parameter `value` uses unstable type `{name}`",
+                name.to_ascii_lowercase()
+            )) && diagnostic.message.contains(&format!("{name}.field"))
+                && diagnostic
+                    .message
+                    .contains("repr(C) struct fields support only")
+        }));
+    }
+}
+
+#[test]
+fn extern_c_import_requires_unsafe_for_nested_raw_pointer_fields() {
+    let mut module = base_module();
+    module.struct_defs.insert(
+        "RawPacket".to_string(),
+        ast::Struct {
+            name: "RawPacket".to_string(),
+            generics: Vec::new(),
+            fields: vec![ast::Field {
+                name: "data".to_string(),
+                ty: ast::Type::Ptr {
+                    mutable: false,
+                    to: Box::new(ast::Type::Int {
+                        signed: false,
+                        bits: 8,
+                    }),
+                },
+            }],
+            repr: Some("C".to_string()),
+            is_pub: false,
+        },
+    );
+    let packet_param = || ast::Param {
+        name: "packet".to_string(),
+        ty: ast::Type::Named {
+            name: "RawPacket".to_string(),
+            args: Vec::new(),
+        },
+    };
+    module.typed_functions = vec![
+        extern_c_function(
+            "host_send_safe",
+            vec![packet_param()],
+            ast::Type::Void,
+            false,
+        ),
+        extern_c_function(
+            "host_send_unsafe",
+            vec![packet_param()],
+            ast::Type::Void,
+            true,
+        ),
+    ];
+
+    let report = verify(&module);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("extern C import `host_send_safe` exposes pointer-like contract and must be declared `ext unsafe c fn`")
+    }));
+    assert!(!report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.message.contains("host_send_unsafe")
+            && diagnostic
+                .message
+                .contains("must be declared `ext unsafe c fn`")
+    }));
+}
+
+#[test]
 fn pure_helper_module_without_effects_does_not_warn() {
     let module = fir::FirModule {
         name: "m".to_string(),
