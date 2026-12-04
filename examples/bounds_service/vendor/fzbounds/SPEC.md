@@ -258,25 +258,47 @@ fzy let budget = bounds.budget {     max_memory_bytes: 64.mib,      max_regions:
 
 ## Create
 
-fzy let arena = bounds.arena(16.mib) 
+```fzy
+let arena = fzbounds.arena.make(16 * 1024 * 1024)
+defer fzbounds.arena.close(arena)
+```
+
+The returned `ArenaHandle` is a non-copyable linear owner. Creation reserves dedicated managed-heap backing for the declared capacity. Handle `0` denotes invalid capacity, frozen explicit allocation, or physical managed-heap exhaustion and is safe to close.
 
 ---
 
 ## Allocate
 
-fzy let ptr = arena.alloc(512) 
+```fzy
+let slice = fzbounds.arena.alloc(arena, 512)
+if slice.valid == 1 {
+    discard fzbounds.arena.write_u8(arena, slice, 0, 42)
+}
+```
+
+Allocation returns a checked `MemorySlice { offset, len, generation, valid }`, never a raw pointer. Allocations are 16-byte aligned. Exhaustion returns `valid == 0`, increments `overflows`, and does not advance used storage.
 
 ---
 
 ## Reset
 
-fzy arena.reset() 
+```fzy
+discard fzbounds.arena.reset(arena)
+```
+
+Reset zeroes the used storage, advances the arena generation, invalidates every previously returned slice, and reuses the same physical backing from offset zero.
 
 ---
 
 ## Usage
 
-fzy arena.used() arena.remaining() arena.capacity() 
+```fzy
+fzbounds.arena.used(arena)
+fzbounds.arena.remaining(arena)
+fzbounds.arena.capacity(arena)
+```
+
+`arena.close` consumes the handle exactly once, zeroes the used prefix, and reclaims backing and metadata.
 
 ---
 
@@ -324,13 +346,19 @@ fzy let body = bounds.buffer(64.kib)
 
 ## Definition
 
-fzy bounds.region("request") { } 
+```fzy
+let region = fzbounds.regions.open("request", 64 * 1024)
+defer fzbounds.regions.close(region)
+let body = fzbounds.regions.allocate(region, 4096)
+```
+
+A region owns independent managed-heap backing and has deterministic capacity, aligned bump allocation, checked byte access, and exhaustion behavior. Unlike an arena, a region cannot reset; close consumes its linear `RegionHandle` and reclaims the storage.
 
 ---
 
-## Nested Regions
+## Multiple Regions
 
-fzy bounds.region("request") {      bounds.region("json_decode") {      }  } 
+Each call to `regions.open` creates an independent owner and backing allocation. Nesting is ordinary lexical ownership: register each close with `defer` and LIFO cleanup reclaims the inner region first.
 
 ---
 
@@ -338,9 +366,11 @@ fzy bounds.region("request") {      bounds.region("json_decode") {      }  }
 
 Each region records:
 
+- declared physical capacity
 - bytes allocated
 - peak usage
 - overflows
+- allocation count
 - execution time
 
 ---

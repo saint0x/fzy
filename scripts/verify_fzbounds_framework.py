@@ -53,6 +53,24 @@ def verify():
         raise RuntimeError(f"fzbounds check failed: stdout={check.stdout} stderr={check.stderr}")
     ensure_ok_payload(check_payload, "check")
 
+    framework_tests = run([
+        cargo_bin(), "run", "-q", "-p", "fz", "--", "test", str(PACKAGE),
+        "--det", "--strict-verify", "--json",
+    ])
+    framework_tests_payload = parse_json(framework_tests.stdout)
+    if framework_tests.returncode != 0:
+        raise RuntimeError(
+            f"fzbounds deterministic tests failed: stdout={framework_tests.stdout} stderr={framework_tests.stderr}"
+        )
+    if framework_tests_payload.get("failedTests") != 0 or framework_tests_payload.get("passedTests") != 3:
+        raise RuntimeError(f"fzbounds deterministic test counts were unexpected: {framework_tests_payload}")
+
+    physical_pools = run([cargo_bin(), "test", "-q", "-p", "driver", "physical_heap"])
+    if physical_pools.returncode != 0:
+        raise RuntimeError(
+            f"physical pool backend tests failed: stdout={physical_pools.stdout} stderr={physical_pools.stderr}"
+        )
+
     build = run([cargo_bin(), "run", "-q", "-p", "fz", "--", "build", str(PACKAGE), "--backend", "llvm", "--json"])
     build_payload = parse_json(build.stdout)
     if build.returncode != 0:

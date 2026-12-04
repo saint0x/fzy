@@ -49,3 +49,44 @@ fn heap_peak_reserved_bytes() -> usize { return mem.heap_peak_reserved_bytes() }
 fn heap_require_budget(capacity: i32) -> void { mem.heap_require_budget(capacity) }
 // Produces an allocated JSON snapshot; numeric heap queries allocate no memory.
 fn heap_stats_json() -> str { return mem.heap_stats_json() }
+
+// Dedicated bounded pools. RegionHandle and ArenaHandle are linear owners:
+// close each exactly once. Allocation offsets are usable only with the owning
+// handle and the generation captured at allocation time.
+fn region_open(name: str, capacity: i32, started_ms: i32) -> RegionHandle {
+    return mem.region_open(name, capacity, started_ms)
+}
+fn region_alloc(handle: RegionHandle, bytes: i32) -> i32 { return mem.region_alloc(handle, bytes) }
+fn region_close(handle: RegionHandle) -> i32 { return mem.region_close(handle) }
+fn region_name(handle: RegionHandle) -> str { return mem.region_name(handle) }
+fn region_capacity(handle: RegionHandle) -> i32 { return mem.region_capacity(handle) }
+fn region_used(handle: RegionHandle) -> i32 { return mem.region_used(handle) }
+fn region_peak(handle: RegionHandle) -> i32 { return mem.region_peak(handle) }
+fn region_allocations(handle: RegionHandle) -> i32 { return mem.region_allocations(handle) }
+fn region_overflows(handle: RegionHandle) -> i32 { return mem.region_overflows(handle) }
+fn region_generation(handle: RegionHandle) -> i32 { return mem.region_generation(handle) }
+fn region_started_ms(handle: RegionHandle) -> i32 { return mem.region_started_ms(handle) }
+fn region_read_u8(handle: RegionHandle, offset: i32, len: i32, generation: i32, index: i32) -> i32 {
+    return mem.region_read_u8(handle, offset, len, generation, index)
+}
+fn region_write_u8(handle: RegionHandle, offset: i32, len: i32, generation: i32, index: i32, value: i32) -> i32 {
+    return mem.region_write_u8(handle, offset, len, generation, index, value)
+}
+
+fn arena_open(capacity: i32) -> ArenaHandle { return mem.arena_open(capacity) }
+fn arena_alloc(handle: ArenaHandle, bytes: i32) -> i32 { return mem.arena_alloc(handle, bytes) }
+fn arena_reset(handle: ArenaHandle) -> i32 { return mem.arena_reset(handle) }
+fn arena_close(handle: ArenaHandle) -> i32 { return mem.arena_close(handle) }
+fn arena_capacity(handle: ArenaHandle) -> i32 { return mem.arena_capacity(handle) }
+fn arena_used(handle: ArenaHandle) -> i32 { return mem.arena_used(handle) }
+fn arena_peak(handle: ArenaHandle) -> i32 { return mem.arena_peak(handle) }
+fn arena_allocations(handle: ArenaHandle) -> i32 { return mem.arena_allocations(handle) }
+fn arena_overflows(handle: ArenaHandle) -> i32 { return mem.arena_overflows(handle) }
+fn arena_resets(handle: ArenaHandle) -> i32 { return mem.arena_resets(handle) }
+fn arena_generation(handle: ArenaHandle) -> i32 { return mem.arena_generation(handle) }
+fn arena_read_u8(handle: ArenaHandle, offset: i32, len: i32, generation: i32, index: i32) -> i32 {
+    return mem.arena_read_u8(handle, offset, len, generation, index)
+}
+fn arena_write_u8(handle: ArenaHandle, offset: i32, len: i32, generation: i32, index: i32, value: i32) -> i32 {
+    return mem.arena_write_u8(handle, offset, len, generation, index, value)
+}

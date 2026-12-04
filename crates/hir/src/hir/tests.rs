@@ -570,6 +570,74 @@ mod tests {
     }
 
     #[test]
+    fn physical_pool_handles_require_exactly_one_close() {
+        let leaking = parser::parse(
+            r#"
+                use core.mem;
+                fn main() -> i32 {
+                    let region = mem.region_open("request", 64, 0)
+                    discard mem.region_capacity(region)
+                    return 0
+                }
+            "#,
+            "pool_leak",
+        )
+        .expect("parse");
+        let typed = lower(&leaking);
+        assert!(typed
+            .linear_type_violations
+            .iter()
+            .any(|detail| { detail.contains("linear value `region` was not consumed/freed") }));
+        assert!(typed
+            .ownership_violations
+            .iter()
+            .any(|detail| detail.contains("leaks allocation") && detail.contains("`region`")));
+
+        let deferred = parser::parse(
+            r#"
+                use core.mem;
+                fn main() -> i32 {
+                    let arena = mem.arena_open(64)
+                    defer mem.arena_close(arena)
+                    discard mem.arena_alloc(arena, 16)
+                    return 0
+                }
+            "#,
+            "pool_deferred_close",
+        )
+        .expect("parse");
+        let typed = lower(&deferred);
+        assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+        assert!(!typed
+            .linear_type_violations
+            .iter()
+            .any(|detail| { detail.contains("linear value `arena` was not consumed/freed") }));
+        assert!(!typed
+            .ownership_violations
+            .iter()
+            .any(|detail| detail.contains("leaks allocation") && detail.contains("`arena`")));
+
+        let double_close = parser::parse(
+            r#"
+                use core.mem;
+                fn main() -> i32 {
+                    let region = mem.region_open("request", 64, 0)
+                    discard mem.region_close(region)
+                    discard mem.region_close(region)
+                    return 0
+                }
+            "#,
+            "pool_double_close",
+        )
+        .expect("parse");
+        let typed = lower(&double_close);
+        assert!(typed
+            .ownership_violations
+            .iter()
+            .any(|detail| { detail.contains("after move") || detail.contains("more than once") }));
+    }
+
+    #[test]
     fn current_process_cli_intrinsics_typecheck() {
         let source = r#"
             use core.proc;
@@ -5438,6 +5506,40 @@ fn test_watchdog_charges_empty_loop_iterations_and_continues_suite() {
         assert_eq!(suite.runs[0].steps, 21);
         assert_eq!(suite.runs[1].status, TestStatus::Passed);
     }
+}
+
+#[test]
+fn deterministic_tests_evaluate_runtime_built_records_and_variadic_concat() {
+    use crate::{execute_tests, TestDescriptor, TestMode, TestRunnerConfig, TestStatus};
+
+    let source = r#"
+        struct Sample { value: i32 }
+        fn sample() -> Sample {
+            return Sample { value: time.monotonic_ms() }
+        }
+        test "dynamic_values" {
+            let current = sample()
+            assert.eq_i32(current.value, 1)
+            assert.eq_i32(str.len(str.concat("a", "b", "c")), 3)
+        }
+    "#;
+    let module = parser::parse(source, "dynamic_test_values").expect("parse");
+    let typed = crate::lower(&module);
+    assert_eq!(typed.type_errors, 0, "{:?}", typed.type_error_details);
+    let descriptor = TestDescriptor {
+        id: "dynamic_values".to_string(),
+        name: "dynamic_values".to_string(),
+        function: crate::test_symbol_name("dynamic_values"),
+        mode: TestMode::Deterministic,
+        module: None,
+        required_capabilities: vec![],
+    };
+    let suite = execute_tests(
+        &typed.typed_functions,
+        &[descriptor],
+        &TestRunnerConfig::default(),
+    );
+    assert_eq!(suite.runs[0].status, TestStatus::Passed, "{:?}", suite.runs);
 }
 
 #[test]

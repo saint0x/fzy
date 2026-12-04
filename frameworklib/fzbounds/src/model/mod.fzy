@@ -87,6 +87,12 @@ struct Arena {
     overflows: i32,
     last_error: str,
 }
+struct MemorySlice {
+    offset: i32,
+    len: i32,
+    generation: i32,
+    valid: i32,
+}
 struct BoundedList {
     capacity: i32,
     len: i32,
@@ -337,6 +343,22 @@ fn arena_full(capacity_bytes: i32, used_bytes: i32, peak_bytes: i32, allocations
         resets: resets,
         overflows: overflows,
         last_error: last_error,
+    }
+}
+fn memory_slice(offset: i32, len: i32, generation: i32) -> MemorySlice {
+    return MemorySlice {
+        offset: offset,
+        len: len,
+        generation: generation,
+        valid: if offset >= 0 && len > 0 { 1 } else { 0 },
+    }
+}
+fn invalid_memory_slice(generation: i32) -> MemorySlice {
+    return MemorySlice {
+        offset: -1,
+        len: 0,
+        generation: generation,
+        valid: 0,
     }
 }
 fn bounded_list(capacity: i32) -> BoundedList {

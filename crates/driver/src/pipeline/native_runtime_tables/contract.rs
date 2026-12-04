@@ -117,6 +117,8 @@ pub(crate) fn default_blocking_behavior(callee: &str) -> &'static str {
             | "gpu.launch2"
             | "gpu.launch3"
             | "gpu.launch4"
+            | "mem.region_open"
+            | "mem.arena_open"
             | "gpu.wait"
             | "gpu.wait_async"
     ) {
@@ -256,6 +258,28 @@ pub(crate) fn default_linearity(callee: &str) -> &'static str {
             | "channel.recv"
             | "storage.kv_get"
             | "storage.kv_put"
+            | "mem.region_alloc"
+            | "mem.region_name"
+            | "mem.region_capacity"
+            | "mem.region_used"
+            | "mem.region_peak"
+            | "mem.region_allocations"
+            | "mem.region_overflows"
+            | "mem.region_generation"
+            | "mem.region_started_ms"
+            | "mem.region_read_u8"
+            | "mem.region_write_u8"
+            | "mem.arena_alloc"
+            | "mem.arena_reset"
+            | "mem.arena_capacity"
+            | "mem.arena_used"
+            | "mem.arena_peak"
+            | "mem.arena_allocations"
+            | "mem.arena_overflows"
+            | "mem.arena_resets"
+            | "mem.arena_generation"
+            | "mem.arena_read_u8"
+            | "mem.arena_write_u8"
     ) {
         "observes_linear_handle"
     } else if matches!(
@@ -290,7 +314,12 @@ pub(crate) fn default_linearity(callee: &str) -> &'static str {
         "observes_handle"
     } else if matches!(
         callee,
-        "free" | "http.stream_close" | "http.websocket_close" | "gpu.free"
+        "free"
+            | "http.stream_close"
+            | "http.websocket_close"
+            | "gpu.free"
+            | "mem.region_close"
+            | "mem.arena_close"
     ) {
         "consumes_linear_handle"
     } else {
@@ -328,6 +357,38 @@ pub(crate) fn native_runtime_contract_for_callee(
         "mem.freeze" | "mem.unfreeze" => {
             contract.arg_ownership = "none";
             contract.return_ownership = "void";
+        }
+        "mem.region_open" => {
+            contract.arg_ownership = "borrow_name_capacity_start";
+            contract.return_ownership = "owned_region_handle";
+            contract.error_behavior =
+                "zero_handle_on_invalid_capacity_frozen_or_allocation_failure";
+        }
+        "mem.arena_open" => {
+            contract.arg_ownership = "borrow_capacity";
+            contract.return_ownership = "owned_arena_handle";
+            contract.error_behavior =
+                "zero_handle_on_invalid_capacity_frozen_or_allocation_failure";
+        }
+        "mem.region_close" | "mem.arena_close" => {
+            contract.arg_ownership = "consume_arg0";
+            contract.return_ownership = "status";
+            contract.error_behavior = "negative_status_on_invalid_or_closed_handle";
+        }
+        "mem.region_alloc" | "mem.arena_alloc" => {
+            contract.arg_ownership = "borrow_handle_size";
+            contract.return_ownership = "bounded_offset";
+            contract.error_behavior = "negative_offset_on_exhaustion_invalid_size_or_handle";
+        }
+        "mem.region_read_u8" | "mem.arena_read_u8" => {
+            contract.arg_ownership = "borrow_handle_slice";
+            contract.return_ownership = "value";
+            contract.error_behavior = "negative_status_on_invalid_generation_or_bounds";
+        }
+        "mem.region_write_u8" | "mem.arena_write_u8" => {
+            contract.arg_ownership = "borrow_handle_slice_value";
+            contract.return_ownership = "status";
+            contract.error_behavior = "negative_status_on_invalid_generation_bounds_or_byte";
         }
         "gpu.device_count" => {
             contract.arg_ownership = "none";

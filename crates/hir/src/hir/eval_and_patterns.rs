@@ -1701,19 +1701,54 @@ fn exec_test_expr(
                 ]),
             })
         }
-        Expr::FieldAccess { .. }
-        | Expr::Unary { .. }
-        | Expr::Match { .. }
+        Expr::FieldAccess { base, field } => {
+            let base = exec_test_expr(base, env, functions, state)?;
+            match base {
+                Value::Struct { fields, .. } => fields.get(field).cloned().ok_or_else(|| {
+                    TestExecError::Unsupported(format!(
+                        "field `{field}` was not present in the evaluated record"
+                    ))
+                }),
+                _ => Err(TestExecError::Unsupported(format!(
+                    "field `{field}` requires an evaluated record"
+                ))),
+            }
+        }
+        Expr::Unary { op, expr } => {
+            let value = exec_test_expr(expr, env, functions, state)?;
+            match (op, value) {
+                (ast::UnaryOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
+                (ast::UnaryOp::Not, Value::I32(value)) => Ok(Value::Bool(value == 0)),
+                (ast::UnaryOp::BitNot, Value::I32(value)) => Ok(Value::I32(!value)),
+                (ast::UnaryOp::Plus, Value::I32(value)) => Ok(Value::I32(value)),
+                (ast::UnaryOp::Plus, Value::F64(value)) => Ok(Value::F64(value)),
+                (ast::UnaryOp::Neg, Value::I32(value)) => Ok(Value::I32(-value)),
+                (ast::UnaryOp::Neg, Value::F64(value)) => Ok(Value::F64(-value)),
+                _ => Err(TestExecError::Unsupported(
+                    "unary expression could not be evaluated by the native test runner".to_string(),
+                )),
+            }
+        }
+        Expr::StructInit { name, fields } => {
+            let mut values = BTreeMap::new();
+            for (field, value) in fields {
+                values.insert(field.clone(), exec_test_expr(value, env, functions, state)?);
+            }
+            Ok(Value::Struct {
+                _name: name.clone(),
+                fields: values,
+            })
+        }
+        Expr::Await(inner) => exec_test_expr(inner, env, functions, state),
+        Expr::Match { .. }
         | Expr::While { .. }
         | Expr::For { .. }
         | Expr::ForIn { .. }
         | Expr::Loop { .. }
-        | Expr::StructInit { .. }
         | Expr::EnumInit { .. }
         | Expr::TryCatch { .. }
         | Expr::ObjectLiteral(_)
         | Expr::Index { .. }
-        | Expr::Await(_)
         | Expr::Closure { .. } => {
             if expr_contains_runtime_intrinsic(expr) {
                 return Err(TestExecError::Unsupported(

@@ -1016,6 +1016,32 @@ pub fn runtime_intrinsic_names() -> &'static [&'static str] {
         "mem.is_null",
         "mem.freeze",
         "mem.unfreeze",
+        "mem.region_open",
+        "mem.region_alloc",
+        "mem.region_close",
+        "mem.region_name",
+        "mem.region_capacity",
+        "mem.region_used",
+        "mem.region_peak",
+        "mem.region_allocations",
+        "mem.region_overflows",
+        "mem.region_generation",
+        "mem.region_started_ms",
+        "mem.region_read_u8",
+        "mem.region_write_u8",
+        "mem.arena_open",
+        "mem.arena_alloc",
+        "mem.arena_reset",
+        "mem.arena_close",
+        "mem.arena_capacity",
+        "mem.arena_used",
+        "mem.arena_peak",
+        "mem.arena_allocations",
+        "mem.arena_overflows",
+        "mem.arena_resets",
+        "mem.arena_generation",
+        "mem.arena_read_u8",
+        "mem.arena_write_u8",
         "close",
         "http.bind",
         "http.accept",
@@ -1469,6 +1495,14 @@ pub fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
         name: "ChannelHandle".to_string(),
         args: Vec::new(),
     };
+    let region_handle = Type::Named {
+        name: "RegionHandle".to_string(),
+        args: Vec::new(),
+    };
+    let arena_handle = Type::Named {
+        name: "ArenaHandle".to_string(),
+        args: Vec::new(),
+    };
     let gpu_device = Type::Named {
         name: "GpuDevice".to_string(),
         args: Vec::new(),
@@ -1737,6 +1771,72 @@ pub fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
         "mem.is_null" => (vec![ptr_u8.clone()], i32.clone()),
         "free" => (vec![ptr_u8], Type::Void),
         "mem.freeze" | "mem.unfreeze" => (vec![], Type::Void),
+        "mem.region_open" => (
+            vec![str_ty.clone(), i32.clone(), i32.clone()],
+            region_handle.clone(),
+        ),
+        "mem.region_alloc" => (vec![region_handle.clone(), i32.clone()], i32.clone()),
+        "mem.region_close" => (vec![region_handle.clone()], i32.clone()),
+        "mem.region_name" => (vec![region_handle.clone()], str_ty.clone()),
+        "mem.region_capacity"
+        | "mem.region_used"
+        | "mem.region_peak"
+        | "mem.region_allocations"
+        | "mem.region_overflows"
+        | "mem.region_generation"
+        | "mem.region_started_ms" => (vec![region_handle.clone()], i32.clone()),
+        "mem.region_read_u8" => (
+            vec![
+                region_handle.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+            ],
+            i32.clone(),
+        ),
+        "mem.region_write_u8" => (
+            vec![
+                region_handle.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+            ],
+            i32.clone(),
+        ),
+        "mem.arena_open" => (vec![i32.clone()], arena_handle.clone()),
+        "mem.arena_alloc" => (vec![arena_handle.clone(), i32.clone()], i32.clone()),
+        "mem.arena_reset" | "mem.arena_close" => (vec![arena_handle.clone()], i32.clone()),
+        "mem.arena_capacity"
+        | "mem.arena_used"
+        | "mem.arena_peak"
+        | "mem.arena_allocations"
+        | "mem.arena_overflows"
+        | "mem.arena_resets"
+        | "mem.arena_generation" => (vec![arena_handle.clone()], i32.clone()),
+        "mem.arena_read_u8" => (
+            vec![
+                arena_handle.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+            ],
+            i32.clone(),
+        ),
+        "mem.arena_write_u8" => (
+            vec![
+                arena_handle.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+                i32.clone(),
+            ],
+            i32.clone(),
+        ),
         "close" => (vec![http_handle.clone()], Type::Void),
         "http.bind" => (vec![str_ty.clone()], http_handle.clone()),
         "http.accept" | "http.connect" | "http.poll_next" => (vec![], http_handle.clone()),

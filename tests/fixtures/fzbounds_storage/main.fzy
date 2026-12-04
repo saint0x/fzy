@@ -27,10 +27,11 @@ fn main() -> i32 {
     table = fzbounds.containers.map_set_text(table, "key", "new")
     if table.len != 1 || table.overflows != 0 || list.len(table.entries) != 2 { return 6 }
     if fzbounds.containers.map_get_text(table, "key") != "new" { return 7 }
-    let arena = fzbounds.arena.make(2147483647)
-    let used = fzbounds.arena.alloc(arena, 2147483640)
-    let overflow = fzbounds.arena.alloc(used, 100)
-    if overflow.used_bytes != 2147483640 || overflow.overflows != 1 { return 8 }
+    let arena = fzbounds.arena.make(64)
+    defer fzbounds.arena.close(arena)
+    let used = fzbounds.arena.alloc(arena, 48)
+    let overflow = fzbounds.arena.alloc(arena, 32)
+    if used.valid != 1 || overflow.valid != 0 || fzbounds.arena.used(arena) != 48 || fzbounds.arena.overflows(arena) != 1 { return 8 }
     let empty = fzbounds.containers.queue_make(0)
     let rejected = fzbounds.containers.queue_push_text(empty, "x")
     if rejected.len != 0 || list.len(rejected.items) != 0 || rejected.overflows != 1 { return 9 }

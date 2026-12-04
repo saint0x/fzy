@@ -1,35 +1,60 @@
+use core.mem;
 use model;
-fn peak_of(left: i32, right: i32) -> i32 {
-    if left >= right {
-        return left
+
+fn make(capacity_bytes: i32) -> ArenaHandle { return mem.arena_open(capacity_bytes) }
+
+fn alloc(arena: ArenaHandle, bytes: i32) -> model.MemorySlice {
+    let generation = mem.arena_generation(arena)
+    let offset = mem.arena_alloc(arena, bytes)
+    if offset < 0 {
+        return model.invalid_memory_slice(generation)
     }
-    return right
+    return model.memory_slice(offset, bytes, generation)
 }
-fn make(capacity_bytes: i32) -> model.Arena {
-    return model.arena(capacity_bytes)
-}
-fn alloc(arena: model.Arena, bytes: i32) -> model.Arena {
-    if bytes <= 0 {
-        return arena
+
+fn read_u8(arena: ArenaHandle, slice: model.MemorySlice, index: i32) -> i32 {
+    if slice.valid == 0 {
+        return -1
     }
-    if bytes > arena.capacity_bytes - arena.used_bytes {
-        return model.arena_full(arena.capacity_bytes, arena.used_bytes, arena.peak_bytes, arena.allocations, arena.resets, arena.overflows + 1, "arena capacity exceeded")
+    return mem.arena_read_u8(arena, slice.offset, slice.len, slice.generation, index)
+}
+
+fn write_u8(arena: ArenaHandle, slice: model.MemorySlice, index: i32, value: i32) -> i32 {
+    if slice.valid == 0 {
+        return -1
     }
-    let next_used = arena.used_bytes + bytes
-    return model.arena_full(arena.capacity_bytes, next_used, peak_of(arena.peak_bytes, next_used), arena.allocations + 1, arena.resets, arena.overflows, "")
+    return mem.arena_write_u8(arena, slice.offset, slice.len, slice.generation, index, value)
 }
-fn reset(arena: model.Arena) -> model.Arena {
-    return model.arena_full(arena.capacity_bytes, 0, arena.peak_bytes, arena.allocations, arena.resets + 1, arena.overflows, "")
+
+fn reset(arena: ArenaHandle) -> i32 { return mem.arena_reset(arena) }
+fn close(arena: ArenaHandle) -> i32 { return mem.arena_close(arena) }
+fn used(arena: ArenaHandle) -> i32 { return mem.arena_used(arena) }
+fn peak(arena: ArenaHandle) -> i32 { return mem.arena_peak(arena) }
+fn capacity(arena: ArenaHandle) -> i32 { return mem.arena_capacity(arena) }
+fn allocations(arena: ArenaHandle) -> i32 { return mem.arena_allocations(arena) }
+fn overflows(arena: ArenaHandle) -> i32 { return mem.arena_overflows(arena) }
+fn resets(arena: ArenaHandle) -> i32 { return mem.arena_resets(arena) }
+
+fn remaining(arena: ArenaHandle) -> i32 {
+    let capacity_bytes = capacity(arena)
+    let used_bytes = used(arena)
+    if capacity_bytes < 0 || used_bytes < 0 || used_bytes > capacity_bytes {
+        return 0
+    }
+    return capacity_bytes - used_bytes
 }
-fn used(arena: model.Arena) -> i32 {
-    return arena.used_bytes
+
+fn snapshot(arena: ArenaHandle) -> model.Arena {
+    let overflow_count = overflows(arena)
+    return model.arena_full(
+        capacity(arena),
+        used(arena),
+        peak(arena),
+        allocations(arena),
+        resets(arena),
+        overflow_count,
+        if overflow_count > 0 { "arena capacity exceeded" } else { "" },
+    )
 }
-fn remaining(arena: model.Arena) -> i32 {
-    return arena.capacity_bytes - arena.used_bytes
-}
-fn capacity(arena: model.Arena) -> i32 {
-    return arena.capacity_bytes
-}
-fn json(arena: model.Arena) -> str {
-    return model.arena_json(arena)
-}
+
+fn json(arena: ArenaHandle) -> str { return model.arena_json(snapshot(arena)) }

@@ -28,6 +28,15 @@
 - Payload counters exclude registry/header overhead, allocator rounding, runtime containers, intern tables, GPU allocations, and foreign-library allocations. These APIs do not establish a bound on total heap or process resident memory. Physical FzBounds enforcement must include those separate owners and their backing reservations.
 - Deterministic test execution models the explicit ownership/counter/freeze contract with deterministic addresses; the native backend regression exercises real allocation, zeroing, alignment, SIMD pointer access, and concurrent allocation/free.
 
+## Physically Backed Regions And Arenas
+
+- `mem.region_open(name, capacity, started_ms)` and `mem.arena_open(capacity)` reserve independent backing of exactly `capacity` bytes from the managed heap, plus allocator and pool metadata. Invalid/non-positive capacity, explicit allocation freeze, and physical heap exhaustion return handle `0`.
+- `RegionHandle` and `ArenaHandle` are non-copyable, owned, linear, closable, non-send-safe, and non-async-stable. Every nonzero handle must be consumed exactly once by its matching close operation; close of `0` is valid.
+- Allocation is a checked, 16-byte-aligned bump operation. It returns an offset or `-1`; failure increments the pool overflow counter and leaves the used extent unchanged. Capacity includes alignment padding and cannot be exceeded.
+- FzBounds exposes allocation results as `MemorySlice { offset, len, generation, valid }`. A slice is non-owning and cannot access memory without its live originating handle. Read/write validates handle kind, generation, offset, length, index, and byte value before touching storage.
+- Arena reset zeroes its used prefix, advances generation, invalidates prior slices, and reuses the existing backing from offset zero. Region backing has no reset. Close removes the pool from the synchronized registry, zeroes its used prefix, and returns backing and metadata to the managed allocator.
+- Pool backing is charged to `mem.heap_*` physical metrics, not the explicit-payload-only `mem.live_bytes()` counters. The deterministic evaluator models capacity, alignment, exhaustion, generation invalidation, zeroing, and reuse but does not claim physical host allocation.
+
 ## Borrowing And Aliasing
 
 - Borrowed references are non-owning.

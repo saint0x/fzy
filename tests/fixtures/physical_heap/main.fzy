@@ -1,5 +1,34 @@
 use core.mem;
 use fzbounds;
+
+fn check_region() -> i32 {
+    let region = mem.region_open("request", 4096, 1)
+    defer mem.region_close(region)
+    if mem.region_capacity(region) != 4096 { return 11 }
+    let region_generation = mem.region_generation(region)
+    let region_offset = mem.region_alloc(region, 32)
+    if region_offset != 0 { return 12 }
+    if mem.region_write_u8(region, region_offset, 32, region_generation, 7, 123) != 0 { return 13 }
+    if mem.region_read_u8(region, region_offset, 32, region_generation, 7) != 123 { return 14 }
+    if mem.region_alloc(region, 4096) != -1 || mem.region_overflows(region) != 1 { return 15 }
+    return 0
+}
+
+fn check_arena() -> i32 {
+    let arena = mem.arena_open(4096)
+    defer mem.arena_close(arena)
+    let first_generation = mem.arena_generation(arena)
+    let first_offset = mem.arena_alloc(arena, 32)
+    if mem.arena_write_u8(arena, first_offset, 32, first_generation, 0, 91) != 0 { return 18 }
+    if mem.arena_reset(arena) != 0 { return 19 }
+    if mem.arena_read_u8(arena, first_offset, 32, first_generation, 0) != -1 { return 20 }
+    let second_generation = mem.arena_generation(arena)
+    let second_offset = mem.arena_alloc(arena, 32)
+    if second_offset != 0 || second_generation == first_generation { return 21 }
+    if mem.arena_read_u8(arena, second_offset, 32, second_generation, 0) != 0 { return 22 }
+    return 0
+}
+
 fn main() -> i32 {
     let state = fzbounds.runtime.make(fzbounds.budget.production_budget(), fzbounds.runtime.mode_strict())
     if state.physical_enforced != 1 { return 1 }
@@ -24,5 +53,13 @@ fn main() -> i32 {
     if str.contains(report, "\"physical_enforced\":true") != 1 { return 8 }
     if str.contains(report, "\"physical_heap\":{") != 1 { return 9 }
     if str.contains(report, "\"growth_frozen\":true") != 1 { return 10 }
+    let pool_before = mem.heap_live_bytes()
+    let region_status = check_region()
+    if region_status != 0 { return region_status }
+    if mem.heap_live_bytes() != pool_before { return 17 }
+
+    let arena_status = check_arena()
+    if arena_status != 0 { return arena_status }
+    if mem.heap_live_bytes() != pool_before { return 24 }
     return 0
 }

@@ -17,8 +17,8 @@ Compiler DX note:
 - Explicit service budgets for memory, regions, queues, maps, lists, channels, strings, sockets, and tasks.
 - Deterministic runtime modes for `strict`, `audit`, `warn`, and `off`.
 - Freeze-aware accounting so boot-time growth and runtime growth are modeled separately.
-- Bounded arena, list, map, queue, channel, and buffer helpers with inspectable overflow state.
-- Region lifecycle support with per-region allocation counts, peaks, timing, and validation.
+- Physically backed regions and arenas with linear ownership, checked slices, deterministic exhaustion, reclamation, and inspectable overflow state.
+- Bounded list, map, queue, channel, and buffer helpers with inspectable overflow state.
 - Typed-first service and integration flows that carry structured reports until the named JSON emitters.
 - First-class telemetry and integration profiles for `fzweb`, jobs, auth/session, and realtime-style workloads.
 
@@ -34,8 +34,8 @@ Compiler DX note:
 - `src/model/mod.fzy`: shared state structs and lower-level runtime records.
 - `src/budget/mod.fzy`: budget constructors and profile helpers.
 - `src/runtime/mod.fzy`: runtime mode, freeze, allocation accounting, overflow recording, and assertions.
-- `src/regions/mod.fzy`: bounded region lifecycle and validation helpers.
-- `src/arena/mod.fzy`: fixed-capacity arena accounting.
+- `src/regions/mod.fzy`: physically backed region ownership, checked access, lifecycle, and validation helpers.
+- `src/arena/mod.fzy`: physically backed fixed-capacity arenas with generation-invalidating reset and storage reuse.
 - `src/containers/mod.fzy`: bounded list/map/queue/channel/buffer abstractions.
 - `src/integration/mod.fzy`: typed integration catalogs, integration profiles, and their boundary emitters.
 - `src/services/mod.fzy`: typed report assembly plus named JSON emitters for package and CLI boundaries.
@@ -47,8 +47,8 @@ Compiler DX note:
 - `library_name`, `touch`, `doctor_json`, `inspect_json`
 - `budget.default_budget`, `budget.production_budget`, `budget.fzweb_budget`
 - `runtime.make`, `runtime.freeze`, `runtime.allocate`, `runtime.record_region`, `runtime.assert_no_heap_growth`
-- `regions.open`, `regions.allocate`, `regions.close`, `regions.validate`
-- `arena.make`, `arena.alloc`, `arena.reset`
+- `regions.open`, `regions.allocate`, `regions.read_u8`, `regions.write_u8`, `regions.close`, `regions.validate`
+- `arena.make`, `arena.alloc`, `arena.read_u8`, `arena.write_u8`, `arena.reset`, `arena.close`
 - `containers.list_make`, `containers.map_make`, `containers.queue_make`, `containers.channel_make`, `containers.buffer_make`
 - `integration.catalog`, `integration.profiles`, `integration.catalog_json`
 - `services.doctor`, `services.inspect`, `services.strict_demo`, `services.audit_demo`
@@ -64,6 +64,7 @@ Compiler DX note:
 - `cargo run -q -p fz -- replay artifacts/fzbounds.framework.trace.fozzy --json`
 - `cargo run -q -p fz -- ci artifacts/fzbounds.framework.trace.fozzy --json`
 - `cargo run -q -p fz -- run frameworklib/fzbounds --host-backends --json`
+- `fozzy run tests/fzbounds.physical_pools.host.fozzy.json --proc-backend host --fs-backend host --http-backend host --record artifacts/fzbounds.physical-pools.host.fozzy --json`
 
 ## CLI
 
@@ -88,4 +89,6 @@ The physical contract covers native runtime-managed heap mappings. It excludes s
 
 `runtime.simulate(...)` explicitly creates a model for examples and profile reports. Doctor/inspect/demo builders use this path and report `physical_enforced: false`; they do not silently change a caller's process limit. Interpreted `fz test` also uses model state (`mem.heap_is_native() == 0`) and cannot establish native physical allocation claims. Physical tests execute both native backends under the host-backed Fozzy regression runner.
 
-Arena/region records still describe requested capacity; automatic reclamation and independent per-region backing remain part of the compiler/runtime hardening work. The process heap ceiling is enforced even when such bookkeeping or telemetry continues to grow: internal exhaustion terminates rather than bypass the limit. Explicit owned allocation APIs preserve their null-on-failure contract.
+`regions.open` and `arena.make` reserve dedicated storage of the declared capacity from the managed heap. Their `RegionHandle` and `ArenaHandle` results are non-copyable, non-sendable linear owners that must be consumed exactly once by `close` (normally through same-scope `defer`). Invalid capacity, explicit-memory freeze, or managed-heap exhaustion returns handle `0`; closing `0` is valid. Region and arena allocation is a checked, 16-byte-aligned bump operation. Exhaustion returns an invalid `MemorySlice` and increments the pool's overflow counter without changing its used extent.
+
+`MemorySlice` is an offset/length/generation capability, not a raw pointer. Checked byte access requires both the live owner and matching slice metadata. Arena reset zeroes the used prefix, advances the generation so all prior slices fail closed, and reuses the same backing from offset zero. Close zeroes the used prefix and reclaims both backing and metadata. Regions do not reset; they reclaim on close. The deterministic test runtime models the same capacity, generation, zeroing, failure, and reuse rules, while only native execution makes a physical allocation claim.

@@ -28,6 +28,8 @@ pub(crate) struct NativeTestRuntime {
     memory_live_bytes: i32,
     memory_peak_bytes: i32,
     memory_frozen: bool,
+    memory_regions: BTreeMap<i32, TestMemoryPool>,
+    memory_arenas: BTreeMap<i32, TestMemoryPool>,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +37,26 @@ struct TestProcess {
     stdout: String,
     stderr: String,
     exit_code: i32,
+}
+
+#[derive(Clone, Copy)]
+enum TestMemoryPoolKind {
+    Region,
+    Arena,
+}
+
+#[derive(Default)]
+struct TestMemoryPool {
+    name: String,
+    capacity: i32,
+    used: i32,
+    peak: i32,
+    allocations: i32,
+    overflows: i32,
+    resets: i32,
+    generation: i32,
+    started_ms: i32,
+    bytes: BTreeMap<i32, u8>,
 }
 
 impl NativeTestRuntime {
@@ -57,6 +79,8 @@ impl NativeTestRuntime {
             memory_live_bytes: 0,
             memory_peak_bytes: 0,
             memory_frozen: false,
+            memory_regions: BTreeMap::new(),
+            memory_arenas: BTreeMap::new(),
         }
     }
 
@@ -70,6 +94,175 @@ impl NativeTestRuntime {
         self.tasks.get(&handle).cloned().ok_or_else(|| {
             TestExecError::Failed(format!("join requested unknown task handle `{handle}`"))
         })
+    }
+
+    fn memory_pool_map(&self, kind: TestMemoryPoolKind) -> &BTreeMap<i32, TestMemoryPool> {
+        match kind {
+            TestMemoryPoolKind::Region => &self.memory_regions,
+            TestMemoryPoolKind::Arena => &self.memory_arenas,
+        }
+    }
+
+    fn memory_pool_map_mut(
+        &mut self,
+        kind: TestMemoryPoolKind,
+    ) -> &mut BTreeMap<i32, TestMemoryPool> {
+        match kind {
+            TestMemoryPoolKind::Region => &mut self.memory_regions,
+            TestMemoryPoolKind::Arena => &mut self.memory_arenas,
+        }
+    }
+
+    fn memory_pool_open(
+        &mut self,
+        kind: TestMemoryPoolKind,
+        name: String,
+        capacity: i32,
+        started_ms: i32,
+    ) -> i32 {
+        if self.memory_frozen || capacity <= 0 {
+            return 0;
+        }
+        let handle = self.alloc_handle();
+        self.memory_pool_map_mut(kind).insert(
+            handle,
+            TestMemoryPool {
+                name,
+                capacity,
+                generation: 1,
+                started_ms,
+                ..TestMemoryPool::default()
+            },
+        );
+        handle
+    }
+
+    fn memory_pool_alloc(&mut self, kind: TestMemoryPoolKind, handle: i32, bytes: i32) -> i32 {
+        let Some(pool) = self.memory_pool_map_mut(kind).get_mut(&handle) else {
+            return -1;
+        };
+        if bytes <= 0 {
+            pool.overflows = pool.overflows.saturating_add(1);
+            return -1;
+        }
+        let Some(aligned) = pool.used.checked_add(15).map(|value| value & !15) else {
+            pool.overflows = pool.overflows.saturating_add(1);
+            return -1;
+        };
+        let Some(next) = aligned.checked_add(bytes) else {
+            pool.overflows = pool.overflows.saturating_add(1);
+            return -1;
+        };
+        if next > pool.capacity {
+            pool.overflows = pool.overflows.saturating_add(1);
+            return -1;
+        }
+        pool.used = next;
+        pool.peak = pool.peak.max(next);
+        pool.allocations = pool.allocations.saturating_add(1);
+        aligned
+    }
+
+    fn memory_pool_close(&mut self, kind: TestMemoryPoolKind, handle: i32) -> i32 {
+        if handle == 0 {
+            return 0;
+        }
+        if self.memory_pool_map_mut(kind).remove(&handle).is_some() {
+            0
+        } else {
+            -1
+        }
+    }
+
+    fn memory_pool_reset(&mut self, handle: i32) -> i32 {
+        let Some(pool) = self.memory_arenas.get_mut(&handle) else {
+            return -1;
+        };
+        let Some(generation) = pool.generation.checked_add(1) else {
+            return -1;
+        };
+        pool.used = 0;
+        pool.generation = generation;
+        pool.resets = pool.resets.saturating_add(1);
+        pool.bytes.clear();
+        0
+    }
+
+    fn memory_pool_stat(
+        &self,
+        kind: TestMemoryPoolKind,
+        handle: i32,
+        stat: &str,
+    ) -> Result<Value, TestExecError> {
+        let Some(pool) = self.memory_pool_map(kind).get(&handle) else {
+            return Ok(if stat == "name" {
+                Value::Str(String::new())
+            } else {
+                Value::I32(-1)
+            });
+        };
+        if stat == "name" {
+            return Ok(Value::Str(pool.name.clone()));
+        }
+        Ok(Value::I32(match stat {
+            "capacity" => pool.capacity,
+            "used" => pool.used,
+            "peak" => pool.peak,
+            "allocations" => pool.allocations,
+            "overflows" => pool.overflows,
+            "resets" => pool.resets,
+            "generation" => pool.generation,
+            "started_ms" => pool.started_ms,
+            _ => {
+                return Err(TestExecError::Unsupported(format!(
+                    "unknown memory pool stat `{stat}`"
+                )))
+            }
+        }))
+    }
+
+    fn memory_pool_access_u8(
+        &mut self,
+        kind: TestMemoryPoolKind,
+        handle: i32,
+        args: &[Value],
+        write: bool,
+        callee_name: &str,
+    ) -> Result<Value, TestExecError> {
+        let offset = require_i32(&args[1], callee_name)?;
+        let len = require_i32(&args[2], callee_name)?;
+        let generation = require_i32(&args[3], callee_name)?;
+        let index = require_i32(&args[4], callee_name)?;
+        let Some(pool) = self.memory_pool_map_mut(kind).get_mut(&handle) else {
+            return Ok(Value::I32(-1));
+        };
+        let valid = offset >= 0
+            && len >= 0
+            && index >= 0
+            && index < len
+            && generation == pool.generation
+            && offset <= pool.used
+            && len <= pool.used - offset;
+        if !valid {
+            return Ok(Value::I32(-1));
+        }
+        let address = offset + index;
+        if write {
+            let value = require_i32(&args[5], callee_name)?;
+            if !(0..=255).contains(&value) {
+                return Ok(Value::I32(-1));
+            }
+            if value == 0 {
+                pool.bytes.remove(&address);
+            } else {
+                pool.bytes.insert(address, value as u8);
+            }
+            Ok(Value::I32(0))
+        } else {
+            Ok(Value::I32(
+                pool.bytes.get(&address).copied().unwrap_or(0) as i32
+            ))
+        }
     }
 
     pub(crate) fn invoke(
@@ -160,6 +353,114 @@ impl NativeTestRuntime {
                     _ => self.memory_allocations.len() as i32,
                 }))
             }
+            "mem.region_open" => {
+                expect_arity(callee_name, &args, 3)?;
+                let name = require_str(&args[0], callee_name)?.to_string();
+                let capacity = require_i32(&args[1], callee_name)?;
+                let started_ms = require_i32(&args[2], callee_name)?;
+                Ok(Value::I32(self.memory_pool_open(
+                    TestMemoryPoolKind::Region,
+                    name,
+                    capacity,
+                    started_ms,
+                )))
+            }
+            "mem.region_alloc" | "mem.arena_alloc" => {
+                expect_arity(callee_name, &args, 2)?;
+                let handle = require_i32(&args[0], callee_name)?;
+                let bytes = require_i32(&args[1], callee_name)?;
+                let kind = if callee_name == "mem.region_alloc" {
+                    TestMemoryPoolKind::Region
+                } else {
+                    TestMemoryPoolKind::Arena
+                };
+                Ok(Value::I32(self.memory_pool_alloc(kind, handle, bytes)))
+            }
+            "mem.region_close" | "mem.arena_close" => {
+                expect_arity(callee_name, &args, 1)?;
+                let handle = require_i32(&args[0], callee_name)?;
+                let kind = if callee_name == "mem.region_close" {
+                    TestMemoryPoolKind::Region
+                } else {
+                    TestMemoryPoolKind::Arena
+                };
+                Ok(Value::I32(self.memory_pool_close(kind, handle)))
+            }
+            "mem.region_name" => {
+                expect_arity(callee_name, &args, 1)?;
+                let handle = require_i32(&args[0], callee_name)?;
+                self.memory_pool_stat(TestMemoryPoolKind::Region, handle, "name")
+            }
+            "mem.region_capacity"
+            | "mem.region_used"
+            | "mem.region_peak"
+            | "mem.region_allocations"
+            | "mem.region_overflows"
+            | "mem.region_generation"
+            | "mem.region_started_ms" => {
+                expect_arity(callee_name, &args, 1)?;
+                let handle = require_i32(&args[0], callee_name)?;
+                self.memory_pool_stat(
+                    TestMemoryPoolKind::Region,
+                    handle,
+                    callee_name.strip_prefix("mem.region_").unwrap(),
+                )
+            }
+            "mem.region_read_u8" | "mem.region_write_u8" => {
+                let write = callee_name == "mem.region_write_u8";
+                expect_arity(callee_name, &args, if write { 6 } else { 5 })?;
+                let handle = require_i32(&args[0], callee_name)?;
+                self.memory_pool_access_u8(
+                    TestMemoryPoolKind::Region,
+                    handle,
+                    &args,
+                    write,
+                    callee_name,
+                )
+            }
+            "mem.arena_open" => {
+                expect_arity(callee_name, &args, 1)?;
+                let capacity = require_i32(&args[0], callee_name)?;
+                Ok(Value::I32(self.memory_pool_open(
+                    TestMemoryPoolKind::Arena,
+                    String::new(),
+                    capacity,
+                    0,
+                )))
+            }
+            "mem.arena_reset" => {
+                expect_arity(callee_name, &args, 1)?;
+                Ok(Value::I32(
+                    self.memory_pool_reset(require_i32(&args[0], callee_name)?),
+                ))
+            }
+            "mem.arena_capacity"
+            | "mem.arena_used"
+            | "mem.arena_peak"
+            | "mem.arena_allocations"
+            | "mem.arena_overflows"
+            | "mem.arena_resets"
+            | "mem.arena_generation" => {
+                expect_arity(callee_name, &args, 1)?;
+                let handle = require_i32(&args[0], callee_name)?;
+                self.memory_pool_stat(
+                    TestMemoryPoolKind::Arena,
+                    handle,
+                    callee_name.strip_prefix("mem.arena_").unwrap(),
+                )
+            }
+            "mem.arena_read_u8" | "mem.arena_write_u8" => {
+                let write = callee_name == "mem.arena_write_u8";
+                expect_arity(callee_name, &args, if write { 6 } else { 5 })?;
+                let handle = require_i32(&args[0], callee_name)?;
+                self.memory_pool_access_u8(
+                    TestMemoryPoolKind::Arena,
+                    handle,
+                    &args,
+                    write,
+                    callee_name,
+                )
+            }
             "assert.eq_i32" => self.assert_eq_i32(args),
             "checkpoint" | "yield" | "pulse" | "recv" | "cancel" => {
                 expect_arity(callee_name, &args, 0)?;
@@ -180,7 +481,8 @@ impl NativeTestRuntime {
                 self.clock += 1;
                 Ok(Value::I32(self.clock))
             }
-            "str.concat" | "str.concat2" => self.str_concat(callee_name, args),
+            "str.concat" => self.str_concat_variadic(callee_name, args),
+            "str.concat2" => self.str_concat_n(callee_name, args, 2),
             "str.concat3" => self.str_concat_n(callee_name, args, 3),
             "str.concat4" => self.str_concat_n(callee_name, args, 4),
             "str.from_i32" => {
@@ -575,13 +877,22 @@ impl NativeTestRuntime {
         Ok(Value::I32(0))
     }
 
-    fn str_concat(&self, callee_name: &str, args: Vec<Value>) -> Result<Value, TestExecError> {
-        expect_arity(callee_name, &args, 2)?;
-        Ok(Value::Str(format!(
-            "{}{}",
-            require_str(&args[0], callee_name)?,
-            require_str(&args[1], callee_name)?
-        )))
+    fn str_concat_variadic(
+        &self,
+        callee_name: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, TestExecError> {
+        if args.len() < 2 {
+            return Err(TestExecError::Unsupported(format!(
+                "`{callee_name}` expects at least 2 arguments, got {}",
+                args.len()
+            )));
+        }
+        let mut out = String::new();
+        for arg in &args {
+            out.push_str(&require_str(arg, callee_name)?);
+        }
+        Ok(Value::Str(out))
     }
 
     fn str_concat_n(

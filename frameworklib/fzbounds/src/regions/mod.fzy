@@ -1,42 +1,89 @@
 use core.time;
+use core.mem;
 use model;
-fn peak_of(left: i32, right: i32) -> i32 {
-    if left >= right {
-        return left
+
+fn open(name: str, budget_bytes: i32) -> RegionHandle {
+    return mem.region_open(name, budget_bytes, time.monotonic_ms())
+}
+
+fn allocate(region: RegionHandle, bytes: i32) -> model.MemorySlice {
+    let generation = mem.region_generation(region)
+    let offset = mem.region_alloc(region, bytes)
+    if offset < 0 {
+        return model.invalid_memory_slice(generation)
     }
-    return right
+    return model.memory_slice(offset, bytes, generation)
 }
-fn open(name: str, budget_bytes: i32) -> model.Region {
-    return model.region(name, budget_bytes, time.monotonic_ms())
-}
-fn allocate(region: model.Region, bytes: i32) -> model.Region {
-    if bytes <= 0 {
-        return region
+
+fn read_u8(region: RegionHandle, slice: model.MemorySlice, index: i32) -> i32 {
+    if slice.valid == 0 {
+        return -1
     }
-    let next_used = region.used_bytes + bytes
-    let next_overflows = if next_used > region.budget_bytes {
-        region.overflows + 1
-    } else {
-        region.overflows
+    return mem.region_read_u8(region, slice.offset, slice.len, slice.generation, index)
+}
+
+fn write_u8(region: RegionHandle, slice: model.MemorySlice, index: i32, value: i32) -> i32 {
+    if slice.valid == 0 {
+        return -1
     }
-    return model.region_full(region.name, region.budget_bytes, next_used, peak_of(region.peak_bytes, next_used), next_overflows, region.allocation_count + 1, region.started_ms, region.ended_ms, region.closed)
+    return mem.region_write_u8(region, slice.offset, slice.len, slice.generation, index, value)
 }
-fn finish(region: model.Region) -> model.Region {
-    return model.region_full(region.name, region.budget_bytes, region.used_bytes, region.peak_bytes, region.overflows, region.allocation_count, region.started_ms, time.monotonic_ms(), 1)
-}
-fn remaining(region: model.Region) -> i32 {
-    let rem = region.budget_bytes - region.used_bytes
-    if rem < 0 {
+
+fn used(region: RegionHandle) -> i32 { return mem.region_used(region) }
+fn peak(region: RegionHandle) -> i32 { return mem.region_peak(region) }
+fn capacity(region: RegionHandle) -> i32 { return mem.region_capacity(region) }
+fn allocations(region: RegionHandle) -> i32 { return mem.region_allocations(region) }
+fn overflows(region: RegionHandle) -> i32 { return mem.region_overflows(region) }
+
+fn remaining(region: RegionHandle) -> i32 {
+    let capacity_bytes = capacity(region)
+    let used_bytes = used(region)
+    if capacity_bytes < 0 || used_bytes < 0 || used_bytes > capacity_bytes {
         return 0
     }
-    return rem
+    return capacity_bytes - used_bytes
 }
-fn validate(region: model.Region) -> i32 {
-    if region.used_bytes <= region.budget_bytes && region.overflows == 0 {
+
+fn validate(region: RegionHandle) -> i32 {
+    let capacity_bytes = capacity(region)
+    let used_bytes = used(region)
+    if capacity_bytes > 0 && used_bytes >= 0 && used_bytes <= capacity_bytes && overflows(region) == 0 {
         return 1
     }
     return 0
 }
-fn json(region: model.Region) -> str {
-    return model.region_json(region)
+
+fn snapshot(region: RegionHandle) -> model.Region {
+    let started_ms = mem.region_started_ms(region)
+    return model.region_full(
+        mem.region_name(region),
+        capacity(region),
+        used(region),
+        peak(region),
+        overflows(region),
+        allocations(region),
+        started_ms,
+        started_ms,
+        0,
+    )
 }
+
+fn finish(region: RegionHandle) -> model.Region {
+    let current = snapshot(region)
+    let ended_ms = time.monotonic_ms()
+    discard mem.region_close(region)
+    return model.region_full(
+        current.name,
+        current.budget_bytes,
+        current.used_bytes,
+        current.peak_bytes,
+        current.overflows,
+        current.allocation_count,
+        current.started_ms,
+        ended_ms,
+        1,
+    )
+}
+
+fn close(region: RegionHandle) -> i32 { return mem.region_close(region) }
+fn json(region: RegionHandle) -> str { return model.region_json(snapshot(region)) }

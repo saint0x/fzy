@@ -1,4 +1,6 @@
 use services;
+use regions;
+use arena;
 test "det_surface_score" {
     let score = services.surface_score()
     if score > 0 {
@@ -14,4 +16,27 @@ test "det_reference_contract" {
     str.contains(metrics, "bounds_overflow_total") == 1 {
         checkpoint()
     }
+}
+test "det_physical_pool_contract" {
+    let region = regions.open("request", 64)
+    defer regions.close(region)
+    let first = regions.allocate(region, 16)
+    let second = regions.allocate(region, 16)
+    assert.eq_i32(first.valid, 1)
+    assert.eq_i32(second.valid, 1)
+    assert.eq_i32(regions.write_u8(region, first, 3, 91), 0)
+    assert.eq_i32(regions.read_u8(region, first, 3), 91)
+    let rejected = regions.allocate(region, 64)
+    assert.eq_i32(rejected.valid, 0)
+    assert.eq_i32(regions.overflows(region), 1)
+
+    let pool = arena.make(64)
+    defer arena.close(pool)
+    let before_reset = arena.alloc(pool, 24)
+    assert.eq_i32(arena.write_u8(pool, before_reset, 0, 77), 0)
+    assert.eq_i32(arena.reset(pool), 0)
+    assert.eq_i32(arena.read_u8(pool, before_reset, 0), -1)
+    let after_reset = arena.alloc(pool, 24)
+    assert.eq_i32(after_reset.offset, 0)
+    assert.eq_i32(arena.read_u8(pool, after_reset, 0), 0)
 }

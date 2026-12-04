@@ -122,6 +122,136 @@ pub(crate) const IMPORTS: &[NativeRuntimeImport] = &[
         arity: 0,
     },
     NativeRuntimeImport {
+        callee: "mem.region_open",
+        symbol: "fz_native_mem_region_open",
+        arity: 3,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_alloc",
+        symbol: "fz_native_mem_region_alloc",
+        arity: 2,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_close",
+        symbol: "fz_native_mem_region_close",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_name",
+        symbol: "fz_native_mem_region_name",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_capacity",
+        symbol: "fz_native_mem_region_capacity",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_used",
+        symbol: "fz_native_mem_region_used",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_peak",
+        symbol: "fz_native_mem_region_peak",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_allocations",
+        symbol: "fz_native_mem_region_allocations",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_overflows",
+        symbol: "fz_native_mem_region_overflows",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_generation",
+        symbol: "fz_native_mem_region_generation",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_started_ms",
+        symbol: "fz_native_mem_region_started_ms",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_read_u8",
+        symbol: "fz_native_mem_region_read_u8",
+        arity: 5,
+    },
+    NativeRuntimeImport {
+        callee: "mem.region_write_u8",
+        symbol: "fz_native_mem_region_write_u8",
+        arity: 6,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_open",
+        symbol: "fz_native_mem_arena_open",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_alloc",
+        symbol: "fz_native_mem_arena_alloc",
+        arity: 2,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_reset",
+        symbol: "fz_native_mem_arena_reset",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_close",
+        symbol: "fz_native_mem_arena_close",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_capacity",
+        symbol: "fz_native_mem_arena_capacity",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_used",
+        symbol: "fz_native_mem_arena_used",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_peak",
+        symbol: "fz_native_mem_arena_peak",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_allocations",
+        symbol: "fz_native_mem_arena_allocations",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_overflows",
+        symbol: "fz_native_mem_arena_overflows",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_resets",
+        symbol: "fz_native_mem_arena_resets",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_generation",
+        symbol: "fz_native_mem_arena_generation",
+        arity: 1,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_read_u8",
+        symbol: "fz_native_mem_arena_read_u8",
+        arity: 5,
+    },
+    NativeRuntimeImport {
+        callee: "mem.arena_write_u8",
+        symbol: "fz_native_mem_arena_write_u8",
+        arity: 6,
+    },
+    NativeRuntimeImport {
         callee: "env.get",
         symbol: "fz_native_env_get",
         arity: 1,

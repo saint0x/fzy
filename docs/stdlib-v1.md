@@ -167,7 +167,7 @@ let err = observed.stderr
 - Pair owned resources with same-scope `defer` cleanup whenever possible.
 - Canonical safe patterns include `defer free(ptr)` for heap memory, `defer proc.close(handle)` for process handles, `defer fs.close(file)` for filesystem handles, and `defer close(handle)` for other linear stdlib/runtime wrappers that expose bare `close(...)`.
 - `alloc(...)` / `free(...)` remain part of the safe subset when verifier tracking succeeds; they do not require `unsafe` unless combined with unchecked raw-memory operations.
-- `core.mem` exposes `alloc_zeroed`, `alloc_aligned`, `is_null`, `freeze`, `unfreeze`, `is_frozen`, `live_bytes`, `peak_bytes`, and `live_allocations`. Allocation results are owned and must be freed; null results are freeable. Byte counters cover explicit payloads, not whole-runtime or process memory. See `docs/production-memory-model-v1.md` for failure, alignment, and freeze contracts.
+- `core.mem` exposes explicit allocation/metrics plus physically backed `region_*` and `arena_*` operations. Region and arena handles are linear owners; allocations return checked offsets at the core layer and FzBounds wraps them as generation-bound `MemorySlice` values. Byte counters cover explicit payloads, not whole-runtime or process memory. See `docs/production-memory-model-v1.md` for allocation, pool, alignment, freeze, and reclamation contracts.
 
 ### Handle Contract Matrix
 
@@ -187,6 +187,8 @@ let err = observed.stderr
 - `BytesHandle`: copy=no, owned=yes, linear=no, closable=no, send-safe=yes, async-stable=yes
 - `KvStoreHandle`: copy=no, owned=yes, linear=yes, closable=yes, send-safe=no, async-stable=yes
 - `ChannelHandle`: copy=no, owned=yes, linear=yes, closable=no, send-safe=yes, async-stable=yes
+- `RegionHandle`: copy=no, owned=yes, linear=yes, closable=yes, send-safe=no, async-stable=no
+- `ArenaHandle`: copy=no, owned=yes, linear=yes, closable=yes, send-safe=no, async-stable=no
 - `RpcFrame`: copy=no, owned=yes, linear=yes, closable=no, send-safe=no, async-stable=no
 - `GpuDevice`: copy=yes, owned=no, linear=no, closable=no, send-safe=yes, async-stable=yes
 - `GpuBuffer`: copy=no, owned=yes, linear=yes, closable=yes, send-safe=no, async-stable=yes

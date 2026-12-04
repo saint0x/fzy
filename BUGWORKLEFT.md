@@ -10,7 +10,6 @@ Scope decisions already made:
 
 ## P0: Memory accounting and safety
 
-- [ ] Give regions and arenas independent physical backing, ownership, lifetime, exhaustion, reuse, and reclamation contracts. Their declared capacity must correspond to enforceable physical storage rather than requested-byte metadata.
 - [ ] Reclaim compiler/runtime aggregate values and temporaries automatically, including values crossing branches, returns, defers, suspension points, and error paths.
 - [ ] Bound telemetry, trace, intern, and diagnostic retention so long-running processes cannot grow outside the managed-memory contract.
 - [ ] Define and enforce memory contracts for capability providers, worker/thread stacks, foreign calls, GPU allocations, static storage, and other resources outside the managed heap. Reports must distinguish each resource class and must never imply that managed-heap limits equal RSS limits.

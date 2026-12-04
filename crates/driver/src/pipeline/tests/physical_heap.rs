@@ -31,6 +31,26 @@ static void* concurrent(void* arg) {{
     }}
     return NULL;
 }}
+static void* concurrent_pools(void* arg) {{
+    uintptr_t id = (uintptr_t)arg;
+    for (int iteration = 0; iteration < 200; iteration++) {{
+        int32_t arena = fz_native_mem_arena_open(2048);
+        assert(arena > 0);
+        int32_t generation = fz_native_mem_arena_generation(arena);
+        for (int allocation = 0; allocation < 32; allocation++) {{
+            int32_t offset = fz_native_mem_arena_alloc(arena, 32);
+            assert(offset >= 0 && (offset % FZ_DEFAULT_ALLOCATION_ALIGNMENT) == 0);
+            int32_t value = (int32_t)((id + (uintptr_t)allocation) & 255U);
+            assert(fz_native_mem_arena_write_u8(arena, offset, 32, generation, 31, value) == 0);
+            assert(fz_native_mem_arena_read_u8(arena, offset, 32, generation, 31) == value);
+        }}
+        assert(fz_native_mem_arena_reset(arena) == 0);
+        assert(fz_native_mem_arena_read_u8(arena, 0, 32, generation, 0) == -1);
+        assert(fz_native_mem_arena_alloc(arena, 32) == 0);
+        assert(fz_native_mem_arena_close(arena) == 0);
+    }}
+    return NULL;
+}}
 int main(void) {{
     alarm(40);
     assert(fz_native_mem_heap_set_limit(8 * 1024 * 1024));
@@ -70,6 +90,30 @@ int main(void) {{
     for (uintptr_t i = 0; i < 8; i++) assert(pthread_create(&workers[i], NULL, concurrent, (void*)i) == 0);
     for (int i = 0; i < 8; i++) assert(pthread_join(workers[i], NULL) == 0);
     assert(fz_heap_allocations == 0);
+    size_t before_pools = fz_native_mem_heap_live_bytes();
+    int32_t region = fz_native_mem_region_open(17, 4096, 17);
+    assert(region > 0);
+    assert(fz_native_mem_region_capacity(region) == 4096);
+    assert(fz_native_mem_region_started_ms(region) == 17);
+    int32_t region_generation = fz_native_mem_region_generation(region);
+    int32_t first = fz_native_mem_region_alloc(region, 17);
+    int32_t second = fz_native_mem_region_alloc(region, 17);
+    assert(first == 0 && second == 32);
+    assert(fz_native_mem_region_write_u8(region, first, 17, region_generation, 16, 255) == 0);
+    assert(fz_native_mem_region_read_u8(region, first, 17, region_generation, 16) == 255);
+    assert(fz_native_mem_region_read_u8(region, first, 17, region_generation, 17) == -1);
+    assert(fz_native_mem_region_alloc(region, 4096) == -1);
+    assert(fz_native_mem_region_overflows(region) == 1);
+    assert(fz_native_mem_arena_close(region) == -1);
+    assert(fz_native_mem_region_close(region) == 0);
+    assert(fz_native_mem_heap_live_bytes() == before_pools);
+    for (uintptr_t i = 0; i < 8; i++) assert(pthread_create(&workers[i], NULL, concurrent_pools, (void*)i) == 0);
+    for (int i = 0; i < 8; i++) assert(pthread_join(workers[i], NULL) == 0);
+    assert(fz_native_mem_heap_live_bytes() == before_pools);
+    assert(fz_heap_allocations == 0);
+    fz_native_mem_freeze();
+    assert(fz_native_mem_region_open(17, 64, 0) == 0);
+    assert(fz_native_mem_arena_open(64) == 0);
     assert(fz_native_mem_heap_reserved_bytes() == mapped);
     assert(fz_native_mem_heap_peak_live_bytes() <= mapped);
     // Realloc/copy peak and allocation headers cannot bypass the physical cap.
@@ -121,25 +165,31 @@ fn cross_backend_physical_heap_enforces_fzbounds_over_real_runtime_storage() {
     ];
     for (source, failure) in cases {
         std::fs::write(&path, source).unwrap();
-        for backend in ["cranelift", "llvm"] {
-            let compiled =
-                compile_file_with_backend(&root, BuildProfile::Dev, Some(backend)).unwrap();
-            assert_eq!(compiled.status, "ok", "{backend}: {compiled:?}");
-            let output = run_native_output(compiled.output.as_deref().unwrap());
-            if let Some(expected) = failure {
-                assert!(!output.status.success());
-                assert!(
-                    String::from_utf8_lossy(&output.stderr).contains(expected),
-                    "{backend}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            } else {
-                assert!(
-                    output.status.success(),
-                    "{backend}: {:?} {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                );
+        let profiles: &[BuildProfile] = if failure.is_none() {
+            &[BuildProfile::Dev, BuildProfile::Release]
+        } else {
+            &[BuildProfile::Dev]
+        };
+        for profile in profiles {
+            for backend in ["cranelift", "llvm"] {
+                let compiled = compile_file_with_backend(&root, *profile, Some(backend)).unwrap();
+                assert_eq!(compiled.status, "ok", "{profile:?}/{backend}: {compiled:?}");
+                let output = run_native_output(compiled.output.as_deref().unwrap());
+                if let Some(expected) = failure {
+                    assert!(!output.status.success());
+                    assert!(
+                        String::from_utf8_lossy(&output.stderr).contains(expected),
+                        "{profile:?}/{backend}: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                } else {
+                    assert!(
+                        output.status.success(),
+                        "{profile:?}/{backend}: {:?} {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
             }
         }
     }

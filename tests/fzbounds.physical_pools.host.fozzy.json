@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "fzbounds-physical-pools-host",
+  "steps": [
+    {
+      "type": "proc_spawn",
+      "cmd": "python3",
+      "args": ["scripts/verify_fzbounds_framework.py"],
+      "expect_exit": 0,
+      "expect_stdout": "fzbounds-framework-ok\n"
+    }
+  ]
+}
