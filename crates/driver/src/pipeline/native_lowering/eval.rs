@@ -632,13 +632,23 @@ pub(crate) fn native_expr_type(
             )?),
             len: items.len(),
         }),
+        ast::Expr::Tuple(items) => Some(ast::Type::Tuple(
+            items
+                .iter()
+                .map(|item| native_expr_type(item, local_type, return_type, structs))
+                .collect::<Option<Vec<_>>>()?,
+        )),
         ast::Expr::Ident(name) => local_type(name),
         ast::Expr::Call { callee, .. } => return_type(callee),
-        ast::Expr::Group(inner) | ast::Expr::Await(inner) => {
+        ast::Expr::Group(inner) | ast::Expr::Await(inner) | ast::Expr::Discard(inner) => {
             native_expr_type(inner, local_type, return_type, structs)
         }
         ast::Expr::StructInit { name, .. } => Some(ast::Type::Named {
             name: name.clone(),
+            args: vec![],
+        }),
+        ast::Expr::EnumInit { enum_name, .. } => Some(ast::Type::Named {
+            name: enum_name.clone(),
             args: vec![],
         }),
         ast::Expr::FieldAccess { base, field } => {
@@ -657,6 +667,26 @@ pub(crate) fn native_expr_type(
         ast::Expr::If { then_expr, .. } => {
             native_expr_type(then_expr, local_type, return_type, structs)
         }
+        ast::Expr::TryCatch { try_expr, .. } => {
+            native_expr_type(try_expr, local_type, return_type, structs)
+        }
         _ => None,
+    }
+}
+
+/// Runtime aggregate handles are used only for structural language values. Other
+/// pointer-sized named values (capability handles, regions, arenas, and foreign
+/// resources) must remain plain scalar payloads even though their native ABI is i64.
+pub(crate) fn native_type_is_runtime_aggregate(
+    ty: &ast::Type,
+    structs: &HashMap<String, ast::Struct>,
+    enums: &HashMap<String, ast::Enum>,
+) -> bool {
+    match ty {
+        ast::Type::Tuple(_) => true,
+        ast::Type::Named { name, .. } => {
+            structs.contains_key(name.as_str()) || enums.contains_key(name.as_str())
+        }
+        _ => false,
     }
 }

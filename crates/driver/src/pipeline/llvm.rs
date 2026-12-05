@@ -70,6 +70,7 @@ pub(super) struct LlvmFuncCtx {
     pub(super) gpu_kernel_launch_descriptors: HashMap<String, GpuKernelLaunchDescriptor>,
     pub(super) current_namespace: String,
     pub(super) function_return_ty: String,
+    pub(super) returns_runtime_aggregate: bool,
     pub(super) alloca_prologue: String,
     pub(super) declared_allocas: HashSet<String>,
     pub(super) code: String,
@@ -86,6 +87,7 @@ impl LlvmFuncCtx {
         enum_defs: HashMap<String, ast::Enum>,
         gpu_kernel_launch_descriptors: HashMap<String, GpuKernelLaunchDescriptor>,
         function_return_ty: String,
+        returns_runtime_aggregate: bool,
         extern_link_symbols: HashMap<String, String>,
         function_sigs: HashMap<String, LlvmFunctionSig>,
     ) -> Self {
@@ -110,6 +112,7 @@ impl LlvmFuncCtx {
             gpu_kernel_launch_descriptors,
             current_namespace: native_current_namespace(current_function_name).to_string(),
             function_return_ty,
+            returns_runtime_aggregate,
             alloca_prologue: String::new(),
             declared_allocas: HashSet::new(),
             code: String::new(),

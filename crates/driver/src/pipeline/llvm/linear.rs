@@ -15,6 +15,18 @@ pub(crate) fn llvm_emit_linear_stmts(
                 mutable,
                 ty,
             } => {
+                let inferred_semantic_ty = ty.clone().or_else(|| {
+                    native_expr_type(
+                        value,
+                        &|name| ctx.local_types.get(name).cloned(),
+                        &|name| {
+                            ctx.function_sigs
+                                .get(name)
+                                .and_then(|sig| sig.ast_return_type.clone())
+                        },
+                        &ctx.struct_defs,
+                    )
+                });
                 if !*mutable {
                     if let Some(const_value) = eval_const_string_expr(value, &ctx.const_strings) {
                         ctx.const_strings.insert(name.clone(), const_value);
@@ -135,6 +147,9 @@ pub(crate) fn llvm_emit_linear_stmts(
                 ));
                 ctx.slots.insert(name.clone(), slot.clone());
                 ctx.slot_tys.insert(name.clone(), rendered.ty.clone());
+                if let Some(inferred_semantic_ty) = inferred_semantic_ty {
+                    ctx.local_types.insert(name.clone(), inferred_semantic_ty);
+                }
                 if !*mutable {
                     ctx.direct_values.insert(name.clone(), rendered.clone());
                 } else {
@@ -533,6 +548,15 @@ pub(crate) fn llvm_emit_linear_stmts(
                         for expr in deferred.iter().rev() {
                             let _ = llvm_emit_expr(expr, ctx, string_literal_ids, task_ref_ids);
                         }
+                        let returned_handle = if ctx.returns_runtime_aggregate {
+                            value.value.clone()
+                        } else {
+                            "0".to_string()
+                        };
+                        ctx.code.push_str(&format!(
+                            "  call void @{}(i64 {})\n",
+                            NATIVE_AGG_FRAME_END_SYMBOL, returned_handle
+                        ));
                         ctx.code
                             .push_str(&format!("  ret {} {}\n", value.ty, value.value));
                     }
@@ -540,6 +564,10 @@ pub(crate) fn llvm_emit_linear_stmts(
                         for expr in deferred.iter().rev() {
                             let _ = llvm_emit_expr(expr, ctx, string_literal_ids, task_ref_ids);
                         }
+                        ctx.code.push_str(&format!(
+                            "  call void @{}(i64 0)\n",
+                            NATIVE_AGG_FRAME_END_SYMBOL
+                        ));
                         if ctx.function_return_ty == "void" {
                             ctx.code.push_str("  ret void\n");
                         } else {

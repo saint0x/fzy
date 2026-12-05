@@ -37,6 +37,7 @@ pub(super) struct ClifLoweringCtx<'a> {
     pub(super) mutable_globals: &'a HashMap<String, cranelift_module::DataId>,
     pub(super) gpu_kernel_launch_descriptors: &'a HashMap<String, GpuKernelLaunchDescriptor>,
     pub(super) current_return_ty: Option<ClifType>,
+    pub(super) returns_runtime_aggregate: bool,
     pub(super) current_return_array: Option<ClifArrayAbi>,
     pub(super) current_return_ptr: Option<LocalBinding>,
     pub(super) closures: HashMap<String, ClifClosureBinding>,
@@ -178,6 +179,7 @@ pub(super) fn clif_emit_function_cfg(
     struct_defs: &HashMap<String, ast::Struct>,
     enum_defs: &HashMap<String, ast::Enum>,
     current_return_ty: Option<ClifType>,
+    returns_runtime_aggregate: bool,
     current_return_array: Option<ClifArrayAbi>,
     current_return_ptr: Option<LocalBinding>,
     current_function_name: &str,
@@ -202,6 +204,7 @@ pub(super) fn clif_emit_function_cfg(
         mutable_globals,
         gpu_kernel_launch_descriptors,
         current_return_ty,
+        returns_runtime_aggregate,
         current_return_array,
         current_return_ptr,
         closures: HashMap::new(),
@@ -220,6 +223,61 @@ pub(super) fn clif_emit_function_cfg(
         next_var,
         forced_return_i32,
     )
+}
+
+fn clif_emit_aggregate_frame_end(
+    builder: &mut FunctionBuilder,
+    ctx: &mut ClifLoweringCtx<'_>,
+    returned_handle: Option<cranelift_codegen::ir::Value>,
+) -> Result<()> {
+    let frame_end_id = ctx
+        .function_ids
+        .get(NATIVE_AGG_FRAME_END)
+        .copied()
+        .ok_or_else(|| anyhow!("missing runtime import lowering for `{NATIVE_AGG_FRAME_END}`"))?;
+    let frame_end_ref = ctx.module.declare_func_in_func(frame_end_id, builder.func);
+    let returned_handle = returned_handle.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+    builder.ins().call(frame_end_ref, &[returned_handle]);
+    Ok(())
+}
+
+fn clif_emit_aggregate_frame_sweep(
+    builder: &mut FunctionBuilder,
+    ctx: &mut ClifLoweringCtx<'_>,
+    locals: &HashMap<String, LocalBinding>,
+    live_names: &HashSet<String>,
+) -> Result<()> {
+    let preserve_id = ctx
+        .function_ids
+        .get(NATIVE_AGG_FRAME_PRESERVE)
+        .copied()
+        .ok_or_else(|| {
+            anyhow!("missing runtime import lowering for `{NATIVE_AGG_FRAME_PRESERVE}`")
+        })?;
+    let sweep_id = ctx
+        .function_ids
+        .get(NATIVE_AGG_FRAME_SWEEP)
+        .copied()
+        .ok_or_else(|| anyhow!("missing runtime import lowering for `{NATIVE_AGG_FRAME_SWEEP}`"))?;
+    let preserve_ref = ctx.module.declare_func_in_func(preserve_id, builder.func);
+    let sweep_ref = ctx.module.declare_func_in_func(sweep_id, builder.func);
+    let mut names = live_names.iter().collect::<Vec<_>>();
+    names.sort();
+    for name in names {
+        let Some(ty) = clif_local_type(ctx, name) else {
+            continue;
+        };
+        if !native_type_is_runtime_aggregate(ty, ctx.struct_defs, ctx.enum_defs) {
+            continue;
+        }
+        let Some(binding) = locals.get(name).copied() else {
+            continue;
+        };
+        let handle = builder.use_var(binding.var);
+        builder.ins().call(preserve_ref, &[handle]);
+    }
+    builder.ins().call(sweep_ref, &[]);
+    Ok(())
 }
 
 fn clif_local_type<'a>(ctx: &'a ClifLoweringCtx<'_>, name: &str) -> Option<&'a ast::Type> {
@@ -249,6 +307,7 @@ fn clif_emit_cfg(
     next_var: &mut usize,
     forced_return_i32: Option<i32>,
 ) -> Result<()> {
+    let live_out_names = cfg.live_out_names();
     let mut clif_blocks = Vec::with_capacity(cfg.blocks.len());
     for block_id in 0..cfg.blocks.len() {
         if block_id == cfg.entry {
@@ -301,6 +360,19 @@ fn clif_emit_cfg(
         }
         emitted[block_id] = true;
         builder.switch_to_block(clif_blocks[block_id]);
+        if block_id == cfg.entry {
+            let frame_begin_id = ctx
+                .function_ids
+                .get(NATIVE_AGG_FRAME_BEGIN)
+                .copied()
+                .ok_or_else(|| {
+                    anyhow!("missing runtime import lowering for `{NATIVE_AGG_FRAME_BEGIN}`")
+                })?;
+            let frame_begin_ref = ctx
+                .module
+                .declare_func_in_func(frame_begin_id, builder.func);
+            builder.ins().call(frame_begin_ref, &[]);
+        }
         let linear_terminated =
             clif_emit_linear_stmts(builder, ctx, &cfg.blocks[block_id].stmts, locals, next_var)?;
         if linear_terminated {
@@ -322,12 +394,16 @@ fn clif_emit_cfg(
                         locals,
                         next_var,
                     )?;
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[]);
                 } else if let Some(return_ty) = return_ty {
                     let value = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                     let value = cast_clif_value(builder, value, return_ty)?;
+                    let returned_handle = ctx.returns_runtime_aggregate.then_some(value.value);
+                    clif_emit_aggregate_frame_end(builder, ctx, returned_handle)?;
                     builder.ins().return_(&[value.value]);
                 } else {
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[]);
                 }
             }
@@ -337,6 +413,7 @@ fn clif_emit_cfg(
                 {
                     let dest_ptr = builder.use_var(return_ptr.var);
                     clif_zero_fill_array_memory(builder, dest_ptr, return_array);
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[]);
                 } else if let Some(return_ty) = return_ty {
                     let ret = if return_ty == types::I32 {
@@ -346,12 +423,15 @@ fn clif_emit_cfg(
                     } else {
                         zero_for_type(builder, return_ty)
                     };
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[ret]);
                 } else {
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[]);
                 }
             }
             ControlFlowTerminator::Jump { target, .. } => {
+                clif_emit_aggregate_frame_sweep(builder, ctx, locals, &live_out_names[block_id])?;
                 builder.ins().jump(clif_blocks[*target], &[]);
                 observed_predecessors[*target] += 1;
                 if !sealed[*target] && observed_predecessors[*target] >= predecessor_count[*target]
@@ -368,6 +448,7 @@ fn clif_emit_cfg(
             } => {
                 let cond_val = clif_emit_expr(builder, ctx, condition, locals, next_var)?;
                 let cond = clif_truthy_pred(builder, cond_val);
+                clif_emit_aggregate_frame_sweep(builder, ctx, locals, &live_out_names[block_id])?;
                 builder.ins().brif(
                     cond,
                     clif_blocks[*then_target],
@@ -423,6 +504,7 @@ fn clif_emit_cfg(
                         ty: types::I32,
                     };
                 }
+                clif_emit_aggregate_frame_sweep(builder, ctx, locals, &live_out_names[block_id])?;
                 let cond_val = cast_clif_value(builder, cond_val, default_int_clif_type())?;
                 let mut switch = Switch::new();
                 for (value, target) in cases {
@@ -451,8 +533,10 @@ fn clif_emit_cfg(
             ControlFlowTerminator::Unreachable => {
                 if let Some(return_ty) = return_ty {
                     let ret = zero_for_type(builder, return_ty);
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[ret]);
                 } else {
+                    clif_emit_aggregate_frame_end(builder, ctx, None)?;
                     builder.ins().return_(&[]);
                 }
             }

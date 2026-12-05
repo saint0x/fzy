@@ -167,10 +167,25 @@ typedef struct {
 
 typedef struct {
   int in_use;
+  uint32_t ref_count;
+  uint64_t release_next;
   int32_t tag;
   int32_t count;
   uint64_t* items;
+  uint8_t* item_kinds;
 } fz_aggregate_state;
+
+typedef struct fz_aggregate_frame {
+  struct fz_aggregate_frame* parent;
+  size_t count;
+  size_t capacity;
+  uint64_t* handles;
+  size_t preserved_count;
+  size_t preserved_capacity;
+  uint64_t* preserved_handles;
+} fz_aggregate_frame;
+
+static __thread fz_aggregate_frame* fz_aggregate_current_frame = NULL;
 
 static fz_proc_state fz_proc_states[FZ_MAX_PROC_STATES];
 static pthread_mutex_t fz_proc_lock = PTHREAD_MUTEX_INITIALIZER;

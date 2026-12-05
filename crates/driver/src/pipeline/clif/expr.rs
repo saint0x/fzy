@@ -207,14 +207,48 @@ pub(crate) fn clif_emit_expr(
         ast::Expr::Tuple(items) => {
             let mut rendered = Vec::with_capacity(items.len());
             for item in items {
-                rendered.push(clif_emit_expr(builder, ctx, item, locals, next_var)?);
+                let semantic_ty = native_expr_type(
+                    item,
+                    &|name| clif_local_type(ctx, name).cloned(),
+                    &|name| {
+                        ctx.function_signatures
+                            .get(name)
+                            .and_then(|sig| sig.ast_return_type.clone())
+                    },
+                    ctx.struct_defs,
+                );
+                let value = clif_emit_expr(builder, ctx, item, locals, next_var)?;
+                rendered.push((value, semantic_ty));
             }
             clif_emit_aggregate_handle(builder, ctx, 0, &rendered)?
         }
-        ast::Expr::StructInit { fields, .. } => {
+        ast::Expr::StructInit { name, fields } => {
             let mut rendered = Vec::with_capacity(fields.len());
-            for (_, value) in fields {
-                rendered.push(clif_emit_expr(builder, ctx, value, locals, next_var)?);
+            for (field_name, value) in fields {
+                let semantic_ty = ctx
+                    .struct_defs
+                    .get(name)
+                    .and_then(|definition| {
+                        definition
+                            .fields
+                            .iter()
+                            .find(|field| field.name == *field_name)
+                    })
+                    .map(|field| field.ty.clone())
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| clif_local_type(ctx, name).cloned(),
+                            &|name| {
+                                ctx.function_signatures
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = clif_emit_expr(builder, ctx, value, locals, next_var)?;
+                rendered.push((rendered_value, semantic_ty));
             }
             clif_emit_aggregate_handle(builder, ctx, 0, &rendered)?
         }
@@ -225,11 +259,60 @@ pub(crate) fn clif_emit_expr(
             named_payload,
         } => {
             let mut rendered = Vec::with_capacity(payload.len() + named_payload.len());
-            for value in payload {
-                rendered.push(clif_emit_expr(builder, ctx, value, locals, next_var)?);
+            let variant_def = ctx
+                .enum_defs
+                .get(enum_name)
+                .and_then(|definition| {
+                    definition
+                        .variants
+                        .iter()
+                        .find(|item| item.name == *variant)
+                })
+                .cloned();
+            for (index, value) in payload.iter().enumerate() {
+                let semantic_ty = variant_def
+                    .as_ref()
+                    .and_then(|definition| definition.payload.get(index))
+                    .cloned()
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| clif_local_type(ctx, name).cloned(),
+                            &|name| {
+                                ctx.function_signatures
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = clif_emit_expr(builder, ctx, value, locals, next_var)?;
+                rendered.push((rendered_value, semantic_ty));
             }
-            for (_, value) in named_payload {
-                rendered.push(clif_emit_expr(builder, ctx, value, locals, next_var)?);
+            for (field_name, value) in named_payload {
+                let semantic_ty = variant_def
+                    .as_ref()
+                    .and_then(|definition| {
+                        definition
+                            .named_payload
+                            .iter()
+                            .find(|field| field.name == *field_name)
+                    })
+                    .map(|field| field.ty.clone())
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| clif_local_type(ctx, name).cloned(),
+                            &|name| {
+                                ctx.function_signatures
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = clif_emit_expr(builder, ctx, value, locals, next_var)?;
+                rendered.push((rendered_value, semantic_ty));
             }
             let key = format!("{enum_name}::{variant}");
             clif_emit_aggregate_handle(

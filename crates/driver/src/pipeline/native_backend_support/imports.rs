@@ -64,6 +64,12 @@ pub(crate) fn declare_native_runtime_imports(
             Some(types::I32),
         ),
         (
+            NATIVE_AGG_SET_AGG,
+            NATIVE_AGG_SET_AGG_SYMBOL,
+            vec![types::I64, types::I32, types::I64],
+            Some(types::I32),
+        ),
+        (
             NATIVE_AGG_GET_I64,
             NATIVE_AGG_GET_I64_SYMBOL,
             vec![types::I64, types::I32],
@@ -74,6 +80,30 @@ pub(crate) fn declare_native_runtime_imports(
             NATIVE_AGG_TAG_SYMBOL,
             vec![types::I64],
             Some(types::I32),
+        ),
+        (
+            NATIVE_AGG_FRAME_BEGIN,
+            NATIVE_AGG_FRAME_BEGIN_SYMBOL,
+            Vec::new(),
+            None,
+        ),
+        (
+            NATIVE_AGG_FRAME_END,
+            NATIVE_AGG_FRAME_END_SYMBOL,
+            vec![types::I64],
+            None,
+        ),
+        (
+            NATIVE_AGG_FRAME_PRESERVE,
+            NATIVE_AGG_FRAME_PRESERVE_SYMBOL,
+            vec![types::I64],
+            Some(types::I32),
+        ),
+        (
+            NATIVE_AGG_FRAME_SWEEP,
+            NATIVE_AGG_FRAME_SWEEP_SYMBOL,
+            Vec::new(),
+            None,
         ),
         (
             NATIVE_STR_PTR,

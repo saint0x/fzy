@@ -13,6 +13,18 @@ pub(crate) fn clif_emit_linear_stmts(
             ast::Stmt::Let {
                 name, value, ty, ..
             } => {
+                let inferred_semantic_ty = ty.clone().or_else(|| {
+                    native_expr_type(
+                        value,
+                        &|name| clif_local_type(ctx, name).cloned(),
+                        &|name| {
+                            ctx.function_signatures
+                                .get(name)
+                                .and_then(|sig| sig.ast_return_type.clone())
+                        },
+                        ctx.struct_defs,
+                    )
+                });
                 if let Some(const_value) = eval_const_string_expr(value, &ctx.const_strings) {
                     ctx.const_strings.insert(name.clone(), const_value);
                     ctx.array_bindings.remove(name);
@@ -177,6 +189,10 @@ pub(crate) fn clif_emit_linear_stmts(
                 };
                 let val = cast_clif_value(builder, val, binding.ty)?;
                 builder.def_var(binding.var, val.value);
+                if let Some(inferred_semantic_ty) = inferred_semantic_ty {
+                    ctx.derived_local_types
+                        .insert(name.clone(), inferred_semantic_ty);
+                }
                 clif_record_aggregate_binding(builder, ctx, name, value, locals, next_var)?;
                 if let ast::Expr::StructInit { fields, .. } = value {
                     for (field, field_expr) in fields {
@@ -645,6 +661,7 @@ pub(crate) fn clif_emit_linear_stmts(
                         for expr in deferred.iter().rev() {
                             let _ = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                         }
+                        clif_emit_aggregate_frame_end(builder, ctx, None)?;
                         builder.ins().return_(&[]);
                     }
                     (Some(expr), Some(ret_ty)) => {
@@ -653,6 +670,9 @@ pub(crate) fn clif_emit_linear_stmts(
                         for expr in deferred.iter().rev() {
                             let _ = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                         }
+                        let returned_handle =
+                            ctx.returns_runtime_aggregate.then_some(lowered.value);
+                        clif_emit_aggregate_frame_end(builder, ctx, returned_handle)?;
                         builder.ins().return_(&[lowered.value]);
                     }
                     (Some(expr), None) => {
@@ -660,6 +680,7 @@ pub(crate) fn clif_emit_linear_stmts(
                         for expr in deferred.iter().rev() {
                             let _ = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                         }
+                        clif_emit_aggregate_frame_end(builder, ctx, None)?;
                         builder.ins().return_(&[]);
                     }
                     (None, _) if ctx.current_return_array.is_some() => {
@@ -672,6 +693,7 @@ pub(crate) fn clif_emit_linear_stmts(
                         }
                         let dest_ptr = builder.use_var(return_ptr.var);
                         clif_zero_fill_array_memory(builder, dest_ptr, return_array);
+                        clif_emit_aggregate_frame_end(builder, ctx, None)?;
                         builder.ins().return_(&[]);
                     }
                     (None, Some(ret_ty)) => {
@@ -679,12 +701,14 @@ pub(crate) fn clif_emit_linear_stmts(
                             let _ = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                         }
                         let fallback = zero_for_type(builder, ret_ty);
+                        clif_emit_aggregate_frame_end(builder, ctx, None)?;
                         builder.ins().return_(&[fallback]);
                     }
                     (None, None) => {
                         for expr in deferred.iter().rev() {
                             let _ = clif_emit_expr(builder, ctx, expr, locals, next_var)?;
                         }
+                        clif_emit_aggregate_frame_end(builder, ctx, None)?;
                         builder.ins().return_(&[]);
                     }
                 }

@@ -60,10 +60,35 @@ pub(crate) fn lower_llvm_ir_partitioned(
     );
     let _ = writeln!(
         &mut out,
+        "declare i32 @{}(i64, i32, i64)",
+        NATIVE_AGG_SET_AGG_SYMBOL
+    );
+    let _ = writeln!(
+        &mut out,
         "declare i64 @{}(i64, i32)",
         NATIVE_AGG_GET_I64_SYMBOL
     );
     let _ = writeln!(&mut out, "declare i32 @{}(i64)", NATIVE_AGG_TAG_SYMBOL);
+    let _ = writeln!(
+        &mut out,
+        "declare void @{}()",
+        NATIVE_AGG_FRAME_BEGIN_SYMBOL
+    );
+    let _ = writeln!(
+        &mut out,
+        "declare void @{}(i64)",
+        NATIVE_AGG_FRAME_END_SYMBOL
+    );
+    let _ = writeln!(
+        &mut out,
+        "declare i32 @{}(i64)",
+        NATIVE_AGG_FRAME_PRESERVE_SYMBOL
+    );
+    let _ = writeln!(
+        &mut out,
+        "declare void @{}()",
+        NATIVE_AGG_FRAME_SWEEP_SYMBOL
+    );
     let _ = writeln!(
         &mut out,
         "declare {} @{}(i32)",
@@ -118,12 +143,32 @@ pub(crate) fn lower_llvm_ir_partitioned(
         NATIVE_AGG_SET_I64_SYMBOL.to_string(),
     );
     extern_link_symbols.insert(
+        NATIVE_AGG_SET_AGG.to_string(),
+        NATIVE_AGG_SET_AGG_SYMBOL.to_string(),
+    );
+    extern_link_symbols.insert(
         NATIVE_AGG_GET_I64.to_string(),
         NATIVE_AGG_GET_I64_SYMBOL.to_string(),
     );
     extern_link_symbols.insert(
         NATIVE_AGG_TAG.to_string(),
         NATIVE_AGG_TAG_SYMBOL.to_string(),
+    );
+    extern_link_symbols.insert(
+        NATIVE_AGG_FRAME_BEGIN.to_string(),
+        NATIVE_AGG_FRAME_BEGIN_SYMBOL.to_string(),
+    );
+    extern_link_symbols.insert(
+        NATIVE_AGG_FRAME_END.to_string(),
+        NATIVE_AGG_FRAME_END_SYMBOL.to_string(),
+    );
+    extern_link_symbols.insert(
+        NATIVE_AGG_FRAME_PRESERVE.to_string(),
+        NATIVE_AGG_FRAME_PRESERVE_SYMBOL.to_string(),
+    );
+    extern_link_symbols.insert(
+        NATIVE_AGG_FRAME_SWEEP.to_string(),
+        NATIVE_AGG_FRAME_SWEEP_SYMBOL.to_string(),
     );
     extern_link_symbols.insert(
         NATIVE_STR_PTR.to_string(),
@@ -188,6 +233,16 @@ pub(crate) fn lower_llvm_ir_partitioned(
         },
     );
     function_sigs.insert(
+        NATIVE_AGG_SET_AGG.to_string(),
+        LlvmFunctionSig {
+            ast_return_type: None,
+            params: vec!["i64".to_string(), "i32".to_string(), "i64".to_string()],
+            ret: Some("i32".to_string()),
+            param_names: Vec::new(),
+            is_extern_c_import: false,
+        },
+    );
+    function_sigs.insert(
         NATIVE_AGG_GET_I64.to_string(),
         LlvmFunctionSig {
             ast_return_type: None,
@@ -203,6 +258,46 @@ pub(crate) fn lower_llvm_ir_partitioned(
             ast_return_type: None,
             params: vec!["i64".to_string()],
             ret: Some("i32".to_string()),
+            param_names: Vec::new(),
+            is_extern_c_import: false,
+        },
+    );
+    function_sigs.insert(
+        NATIVE_AGG_FRAME_BEGIN.to_string(),
+        LlvmFunctionSig {
+            ast_return_type: None,
+            params: Vec::new(),
+            ret: None,
+            param_names: Vec::new(),
+            is_extern_c_import: false,
+        },
+    );
+    function_sigs.insert(
+        NATIVE_AGG_FRAME_END.to_string(),
+        LlvmFunctionSig {
+            ast_return_type: None,
+            params: vec!["i64".to_string()],
+            ret: None,
+            param_names: Vec::new(),
+            is_extern_c_import: false,
+        },
+    );
+    function_sigs.insert(
+        NATIVE_AGG_FRAME_PRESERVE.to_string(),
+        LlvmFunctionSig {
+            ast_return_type: None,
+            params: vec!["i64".to_string()],
+            ret: Some("i32".to_string()),
+            param_names: Vec::new(),
+            is_extern_c_import: false,
+        },
+    );
+    function_sigs.insert(
+        NATIVE_AGG_FRAME_SWEEP.to_string(),
+        LlvmFunctionSig {
+            ast_return_type: None,
+            params: Vec::new(),
+            ret: None,
             param_names: Vec::new(),
             is_extern_c_import: false,
         },
@@ -408,6 +503,7 @@ pub(crate) fn llvm_emit_function(
     gpu_kernel_launch_descriptors: &HashMap<String, GpuKernelLaunchDescriptor>,
     cfg: &ControlFlowCfg,
 ) -> Result<String> {
+    let live_out_names = cfg.live_out_names();
     let params = function
         .params
         .iter()
@@ -426,6 +522,7 @@ pub(crate) fn llvm_emit_function(
         enum_defs.clone(),
         gpu_kernel_launch_descriptors.clone(),
         return_ty.clone(),
+        native_type_is_runtime_aggregate(&function.return_type, struct_defs, enum_defs),
         extern_link_symbols.clone(),
         function_sigs.clone(),
     );
@@ -436,6 +533,10 @@ pub(crate) fn llvm_emit_function(
         native_link_symbol_for_function(function),
     );
     let _ = writeln!(&mut out, "entry:");
+    ctx.emit(format_args!(
+        "  call void @{}()\n",
+        NATIVE_AGG_FRAME_BEGIN_SYMBOL
+    ));
     for (index, param) in function.params.iter().enumerate() {
         let slot = format!("%slot_{}", param.name);
         let param_ty = llvm_ir_type_for_ast_type(&param.ty);
@@ -476,10 +577,23 @@ pub(crate) fn llvm_emit_function(
             ControlFlowTerminator::Return(Some(expr)) => {
                 let value = llvm_emit_expr(expr, &mut ctx, string_literal_ids, task_ref_ids)?;
                 let value = llvm_cast_value(&mut ctx, value, &return_ty)?;
+                let returned_handle = if ctx.returns_runtime_aggregate {
+                    value.value.clone()
+                } else {
+                    "0".to_string()
+                };
+                ctx.emit(format_args!(
+                    "  call void @{}(i64 {})\n",
+                    NATIVE_AGG_FRAME_END_SYMBOL, returned_handle
+                ));
                 ctx.emit(format_args!("  ret {} {}\n", value.ty, value.value));
             }
             ControlFlowTerminator::Return(None) => {
                 let fallback = forced_return.unwrap_or(0);
+                ctx.emit(format_args!(
+                    "  call void @{}(i64 0)\n",
+                    NATIVE_AGG_FRAME_END_SYMBOL
+                ));
                 if return_ty == "void" {
                     ctx.code.push_str("  ret void\n");
                 } else {
@@ -488,6 +602,7 @@ pub(crate) fn llvm_emit_function(
                 }
             }
             ControlFlowTerminator::Jump { target, .. } => {
+                llvm_emit_aggregate_frame_sweep(&mut ctx, &live_out_names[block_id]);
                 let target_label = labels
                     .get(target)
                     .ok_or_else(|| anyhow!("missing llvm label for cfg jump target {target}"))?;
@@ -504,6 +619,7 @@ pub(crate) fn llvm_emit_function(
                     string_literal_ids,
                     task_ref_ids,
                 )?;
+                llvm_emit_aggregate_frame_sweep(&mut ctx, &live_out_names[block_id]);
                 let then_label = labels.get(then_target).ok_or_else(|| {
                     anyhow!("missing llvm label for cfg branch target {}", then_target)
                 })?;
@@ -542,6 +658,7 @@ pub(crate) fn llvm_emit_function(
                         ty: "i32".to_string(),
                     };
                 }
+                llvm_emit_aggregate_frame_sweep(&mut ctx, &live_out_names[block_id]);
                 let default_label = labels.get(default_target).ok_or_else(|| {
                     anyhow!(
                         "missing llvm label for cfg switch default target {}",
@@ -572,6 +689,33 @@ pub(crate) fn llvm_emit_function(
     out.push_str(&ctx.code);
     let _ = writeln!(&mut out, "}}");
     Ok(out)
+}
+
+fn llvm_emit_aggregate_frame_sweep(ctx: &mut LlvmFuncCtx, live_names: &HashSet<String>) {
+    let mut names = live_names.iter().collect::<Vec<_>>();
+    names.sort();
+    for name in names {
+        let Some(ty) = ctx.local_types.get(name) else {
+            continue;
+        };
+        if !native_type_is_runtime_aggregate(ty, &ctx.struct_defs, &ctx.enum_defs) {
+            continue;
+        }
+        let Some(slot) = ctx.slots.get(name).cloned() else {
+            continue;
+        };
+        let loaded = ctx.value();
+        let status = ctx.value();
+        ctx.emit(format_args!("  {loaded} = load i64, ptr {slot}\n"));
+        ctx.emit(format_args!(
+            "  {status} = call i32 @{}(i64 {loaded})\n",
+            NATIVE_AGG_FRAME_PRESERVE_SYMBOL
+        ));
+    }
+    ctx.emit(format_args!(
+        "  call void @{}()\n",
+        NATIVE_AGG_FRAME_SWEEP_SYMBOL
+    ));
 }
 
 pub(crate) fn llvm_emit_expr_as(

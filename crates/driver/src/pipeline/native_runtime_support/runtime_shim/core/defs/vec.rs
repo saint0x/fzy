@@ -138,6 +138,193 @@ float fz_native_vec_get_f32(uintptr_t handle, int32_t index) {
   return value;
 }
 
+static int fz_aggregate_frame_track(fz_aggregate_frame* frame, uint64_t handle) {
+  if (frame == NULL || handle == 0) {
+    return 0;
+  }
+  if (frame->count == frame->capacity) {
+    size_t next_capacity = frame->capacity == 0 ? 8 : frame->capacity * 2;
+    if (next_capacity < frame->capacity || next_capacity > SIZE_MAX / sizeof(uint64_t)) {
+      return -1;
+    }
+    uint64_t* next = (uint64_t*)realloc(
+        frame->handles, next_capacity * sizeof(uint64_t));
+    if (next == NULL) {
+      return -1;
+    }
+    frame->handles = next;
+    frame->capacity = next_capacity;
+  }
+  frame->handles[frame->count++] = handle;
+  return 0;
+}
+
+static int fz_aggregate_frame_track_preserved(
+    fz_aggregate_frame* frame, uint64_t handle) {
+  if (frame == NULL || handle == 0) {
+    return 0;
+  }
+  if (frame->preserved_count == frame->preserved_capacity) {
+    size_t next_capacity =
+        frame->preserved_capacity == 0 ? 8 : frame->preserved_capacity * 2;
+    if (next_capacity < frame->preserved_capacity ||
+        next_capacity > SIZE_MAX / sizeof(uint64_t)) {
+      return -1;
+    }
+    uint64_t* next = (uint64_t*)realloc(
+        frame->preserved_handles, next_capacity * sizeof(uint64_t));
+    if (next == NULL) {
+      return -1;
+    }
+    frame->preserved_handles = next;
+    frame->preserved_capacity = next_capacity;
+  }
+  frame->preserved_handles[frame->preserved_count++] = handle;
+  return 0;
+}
+
+static int fz_aggregate_retain_locked(uint64_t handle) {
+  fz_aggregate_state* aggregate = fz_aggregate_get(handle);
+  if (aggregate == NULL || aggregate->ref_count == UINT32_MAX) {
+    return -1;
+  }
+  aggregate->ref_count++;
+  return 0;
+}
+
+static _Noreturn void fz_aggregate_invariant_failed(const char* operation) {
+  static const char prefix[] = "FZY aggregate ownership invariant failed in ";
+  (void)write(STDERR_FILENO, prefix, sizeof(prefix) - 1);
+  if (operation != NULL) {
+    (void)write(STDERR_FILENO, operation, strlen(operation));
+  }
+  (void)write(STDERR_FILENO, "\n", 1);
+  abort();
+}
+
+static int fz_aggregate_release_locked(uint64_t handle) {
+  fz_aggregate_state* aggregate = fz_aggregate_get(handle);
+  if (aggregate == NULL || aggregate->ref_count == 0) {
+    return -1;
+  }
+  aggregate->ref_count--;
+  if (aggregate->ref_count != 0) {
+    return 0;
+  }
+
+  uint64_t pending = handle;
+  while (pending != 0) {
+    fz_aggregate_state* current = fz_aggregate_get(pending);
+    if (current == NULL || current->ref_count != 0) {
+      return -1;
+    }
+    pending = current->release_next;
+    uint64_t* items = current->items;
+    uint8_t* item_kinds = current->item_kinds;
+    int32_t count = current->count;
+    for (int32_t index = 0; index < count; index++) {
+      if (item_kinds == NULL || item_kinds[index] == 0 || items[index] == 0) {
+        continue;
+      }
+      fz_aggregate_state* child = fz_aggregate_get(items[index]);
+      if (child == NULL || child->ref_count == 0) {
+        continue;
+      }
+      child->ref_count--;
+      if (child->ref_count == 0) {
+        child->release_next = pending;
+        pending = items[index];
+      }
+    }
+    memset(current, 0, sizeof(*current));
+    free(item_kinds);
+    free(items);
+  }
+  return 0;
+}
+
+void fz_native_agg_frame_begin(void) {
+  fz_aggregate_frame* frame = (fz_aggregate_frame*)calloc(1, sizeof(*frame));
+  frame->parent = fz_aggregate_current_frame;
+  fz_aggregate_current_frame = frame;
+}
+
+int32_t fz_native_agg_frame_preserve(uint64_t handle) {
+  fz_aggregate_frame* frame = fz_aggregate_current_frame;
+  if (frame == NULL || handle == 0) {
+    return 0;
+  }
+  pthread_mutex_lock(&fz_aggregate_lock);
+  int retained = fz_aggregate_retain_locked(handle) == 0;
+  pthread_mutex_unlock(&fz_aggregate_lock);
+  if (!retained) {
+    fz_aggregate_invariant_failed("frame preserve");
+  }
+  if (fz_aggregate_frame_track_preserved(frame, handle) != 0) {
+    pthread_mutex_lock(&fz_aggregate_lock);
+    (void)fz_aggregate_release_locked(handle);
+    pthread_mutex_unlock(&fz_aggregate_lock);
+    fz_heap_exhausted();
+  }
+  return 0;
+}
+
+void fz_native_agg_frame_sweep(void) {
+  fz_aggregate_frame* frame = fz_aggregate_current_frame;
+  if (frame == NULL) {
+    return;
+  }
+  pthread_mutex_lock(&fz_aggregate_lock);
+  for (size_t index = 0; index < frame->count; index++) {
+    (void)fz_aggregate_release_locked(frame->handles[index]);
+  }
+  pthread_mutex_unlock(&fz_aggregate_lock);
+
+  uint64_t* released_handles = frame->handles;
+  size_t released_capacity = frame->capacity;
+  frame->handles = frame->preserved_handles;
+  frame->count = frame->preserved_count;
+  frame->capacity = frame->preserved_capacity;
+  frame->preserved_handles = released_handles;
+  frame->preserved_count = 0;
+  frame->preserved_capacity = released_capacity;
+}
+
+void fz_native_agg_frame_end(uint64_t returned_handle) {
+  fz_aggregate_frame* frame = fz_aggregate_current_frame;
+  if (frame == NULL) {
+    return;
+  }
+  fz_aggregate_frame* parent = frame->parent;
+  fz_aggregate_current_frame = parent;
+
+  int retained = 0;
+  pthread_mutex_lock(&fz_aggregate_lock);
+  if (returned_handle != 0) {
+    if (fz_aggregate_retain_locked(returned_handle) != 0) {
+      pthread_mutex_unlock(&fz_aggregate_lock);
+      fz_aggregate_invariant_failed("frame return transfer");
+    }
+    retained = 1;
+  }
+  for (size_t index = 0; index < frame->count; index++) {
+    (void)fz_aggregate_release_locked(frame->handles[index]);
+  }
+  pthread_mutex_unlock(&fz_aggregate_lock);
+
+  if (retained && parent != NULL) {
+    if (fz_aggregate_frame_track(parent, returned_handle) != 0) {
+      pthread_mutex_lock(&fz_aggregate_lock);
+      (void)fz_aggregate_release_locked(returned_handle);
+      pthread_mutex_unlock(&fz_aggregate_lock);
+      fz_heap_exhausted();
+    }
+  }
+  free(frame->handles);
+  free(frame->preserved_handles);
+  free(frame);
+}
+
 uint64_t fz_native_agg_new(int32_t tag, int32_t count) {
   if (count < 0 || count > FZ_MAX_AGGREGATE_ITEMS) {
     return 0;
@@ -148,17 +335,28 @@ uint64_t fz_native_agg_new(int32_t tag, int32_t count) {
     fz_aggregate_state* aggregate = &fz_aggregates[handle - 1];
     if (count > 0) {
       aggregate->items = (uint64_t*)calloc((size_t)count, sizeof(uint64_t));
-      if (aggregate->items == NULL) {
+      aggregate->item_kinds = (uint8_t*)calloc((size_t)count, sizeof(uint8_t));
+      if (aggregate->items == NULL || aggregate->item_kinds == NULL) {
+        free(aggregate->items);
+        free(aggregate->item_kinds);
         memset(aggregate, 0, sizeof(*aggregate));
         handle = -1;
       }
     }
     if (handle > 0) {
+      aggregate->ref_count = 1;
       aggregate->tag = tag;
       aggregate->count = count;
     }
   }
   pthread_mutex_unlock(&fz_aggregate_lock);
+  if (handle > 0 && fz_aggregate_frame_track(
+                        fz_aggregate_current_frame, (uint64_t)handle) != 0) {
+    pthread_mutex_lock(&fz_aggregate_lock);
+    (void)fz_aggregate_release_locked((uint64_t)handle);
+    pthread_mutex_unlock(&fz_aggregate_lock);
+    return 0;
+  }
   return handle > 0 ? (uint64_t)handle : 0;
 }
 
@@ -169,7 +367,28 @@ int32_t fz_native_agg_set_i64(uint64_t handle, int32_t index, uint64_t value) {
     pthread_mutex_unlock(&fz_aggregate_lock);
     return -1;
   }
+  if (aggregate->item_kinds[index] != 0 && aggregate->items[index] != 0) {
+    (void)fz_aggregate_release_locked(aggregate->items[index]);
+  }
   aggregate->items[index] = value;
+  aggregate->item_kinds[index] = 0;
+  pthread_mutex_unlock(&fz_aggregate_lock);
+  return 0;
+}
+
+int32_t fz_native_agg_set_agg(uint64_t handle, int32_t index, uint64_t value) {
+  pthread_mutex_lock(&fz_aggregate_lock);
+  fz_aggregate_state* aggregate = fz_aggregate_get(handle);
+  if (aggregate == NULL || index < 0 || index >= aggregate->count ||
+      (value != 0 && fz_aggregate_retain_locked(value) != 0)) {
+    pthread_mutex_unlock(&fz_aggregate_lock);
+    return -1;
+  }
+  if (aggregate->item_kinds[index] != 0 && aggregate->items[index] != 0) {
+    (void)fz_aggregate_release_locked(aggregate->items[index]);
+  }
+  aggregate->items[index] = value;
+  aggregate->item_kinds[index] = 1;
   pthread_mutex_unlock(&fz_aggregate_lock);
   return 0;
 }
@@ -188,15 +407,21 @@ uint64_t fz_native_agg_get_i64(uint64_t handle, int32_t index) {
 
 int32_t fz_native_agg_drop(uint64_t handle) {
   pthread_mutex_lock(&fz_aggregate_lock);
-  fz_aggregate_state* aggregate = fz_aggregate_get(handle);
-  if (aggregate == NULL) {
-    pthread_mutex_unlock(&fz_aggregate_lock);
-    return -1;
-  }
-  free(aggregate->items);
-  memset(aggregate, 0, sizeof(*aggregate));
+  int32_t result = fz_aggregate_release_locked(handle);
   pthread_mutex_unlock(&fz_aggregate_lock);
-  return 0;
+  return result;
+}
+
+int32_t fz_native_agg_live_count(void) {
+  pthread_mutex_lock(&fz_aggregate_lock);
+  int32_t count = 0;
+  for (int32_t index = 0; index < fz_aggregate_capacity; index++) {
+    if (fz_aggregates[index].in_use) {
+      count++;
+    }
+  }
+  pthread_mutex_unlock(&fz_aggregate_lock);
+  return count;
 }
 
 int32_t fz_native_agg_tag(uint64_t handle) {

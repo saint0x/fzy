@@ -4,7 +4,7 @@ pub(crate) fn clif_emit_aggregate_handle(
     builder: &mut FunctionBuilder,
     ctx: &mut ClifLoweringCtx<'_>,
     tag: i32,
-    items: &[ClifValue],
+    items: &[(ClifValue, Option<ast::Type>)],
 ) -> Result<ClifValue> {
     let agg_new_id = ctx
         .function_ids
@@ -16,18 +16,34 @@ pub(crate) fn clif_emit_aggregate_handle(
         .get(NATIVE_AGG_SET_I64)
         .copied()
         .ok_or_else(|| anyhow!("missing runtime import lowering for `{NATIVE_AGG_SET_I64}`"))?;
+    let agg_set_agg_id = ctx
+        .function_ids
+        .get(NATIVE_AGG_SET_AGG)
+        .copied()
+        .ok_or_else(|| anyhow!("missing runtime import lowering for `{NATIVE_AGG_SET_AGG}`"))?;
     let new_ref = ctx.module.declare_func_in_func(agg_new_id, builder.func);
     let tag_value = builder.ins().iconst(types::I32, i64::from(tag));
     let count_value = builder.ins().iconst(types::I32, items.len() as i64);
     let handle_call = builder.ins().call(new_ref, &[tag_value, count_value]);
     let handle = builder.inst_results(handle_call)[0];
     let set_ref = ctx.module.declare_func_in_func(agg_set_id, builder.func);
-    for (index, item) in items.iter().cloned().enumerate() {
+    let set_agg_ref = ctx
+        .module
+        .declare_func_in_func(agg_set_agg_id, builder.func);
+    for (index, (item, semantic_ty)) in items.iter().cloned().enumerate() {
         let raw = clif_cast_scalar_to_i64(builder, item)?;
         let index_value = builder.ins().iconst(types::I32, index as i64);
+        let setter = if semantic_ty
+            .as_ref()
+            .is_some_and(|ty| native_type_is_runtime_aggregate(ty, ctx.struct_defs, ctx.enum_defs))
+        {
+            set_agg_ref
+        } else {
+            set_ref
+        };
         let _ = builder
             .ins()
-            .call(set_ref, &[handle, index_value, raw.value]);
+            .call(setter, &[handle, index_value, raw.value]);
     }
     Ok(ClifValue {
         value: handle,

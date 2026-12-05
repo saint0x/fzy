@@ -147,6 +147,282 @@ int main(void) {{
 }
 
 #[test]
+fn aggregate_frames_reclaim_nested_values_and_transferred_aliases() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-aggregate-reclamation-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let source = format!(
+        r#"
+{shim}
+#include <assert.h>
+
+static uint64_t make_nested(int32_t value) {{
+    fz_native_agg_frame_begin();
+    uint64_t child = fz_native_agg_new(11, 1);
+    assert(child != 0);
+    assert(fz_native_agg_set_i64(child, 0, (uint64_t)(uint32_t)value) == 0);
+    uint64_t root = fz_native_agg_new(12, 2);
+    assert(root != 0);
+    assert(fz_native_agg_set_agg(root, 0, child) == 0);
+    assert(fz_native_agg_set_i64(root, 1, (uint64_t)(uint32_t)(value + 1)) == 0);
+    fz_native_agg_frame_end(root);
+    return root;
+}}
+
+static void* churn_aggregates(void* raw) {{
+    uintptr_t worker = (uintptr_t)raw;
+    for (int iteration = 0; iteration < 10000; iteration++) {{
+        fz_native_agg_frame_begin();
+        uint64_t child = fz_native_agg_new(41, 1);
+        uint64_t root = fz_native_agg_new(42, 1);
+        assert(child != 0 && root != 0);
+        assert(fz_native_agg_set_i64(
+                   child, 0, (uint64_t)(worker + (uintptr_t)iteration)) == 0);
+        assert(fz_native_agg_set_agg(root, 0, child) == 0);
+        fz_native_agg_frame_end(0);
+    }}
+    return NULL;
+}}
+
+int main(void) {{
+    alarm(40);
+    assert(fz_native_mem_heap_set_limit(16 * 1024 * 1024));
+    assert(fz_native_mem_heap_reserve(16 * 1024 * 1024));
+    fz_native_mem_heap_freeze_growth();
+
+    uint64_t escaped = make_nested(41);
+    assert(fz_native_agg_live_count() == 2);
+    uint64_t child = fz_native_agg_get_i64(escaped, 0);
+    assert(fz_native_agg_get_i64(child, 0) == 41);
+    assert(fz_native_agg_get_i64(escaped, 1) == 42);
+    assert(fz_native_agg_drop(escaped) == 0);
+    assert(fz_native_agg_live_count() == 0);
+
+    fz_native_agg_frame_begin();
+    uint64_t chain = fz_native_agg_new(13, 1);
+    assert(chain != 0);
+    for (int depth = 0; depth < 20000; depth++) {{
+        uint64_t parent = fz_native_agg_new(14, 1);
+        assert(parent != 0);
+        assert(fz_native_agg_set_agg(parent, 0, chain) == 0);
+        chain = parent;
+    }}
+    fz_native_agg_frame_end(chain);
+    assert(fz_native_agg_live_count() == 20001);
+    assert(fz_native_agg_drop(chain) == 0);
+    assert(fz_native_agg_live_count() == 0);
+
+    fz_native_agg_frame_begin();
+    uint64_t dead_at_edge = fz_native_agg_new(15, 1);
+    uint64_t live_at_edge = fz_native_agg_new(16, 1);
+    assert(dead_at_edge != 0 && live_at_edge != 0);
+    assert(fz_native_agg_set_i64(live_at_edge, 0, 99) == 0);
+    assert(fz_native_agg_frame_preserve(live_at_edge) == 0);
+    fz_native_agg_frame_sweep();
+    assert(fz_native_agg_live_count() == 1);
+    assert(fz_native_agg_get_i64(live_at_edge, 0) == 99);
+    fz_native_agg_frame_end(0);
+    assert(fz_native_agg_live_count() == 0);
+
+    size_t baseline = fz_native_mem_heap_live_bytes();
+    for (int iteration = 0; iteration < 100000; iteration++) {{
+        fz_native_agg_frame_begin();
+        uint64_t inner = fz_native_agg_new(21, 1);
+        uint64_t outer = fz_native_agg_new(22, 2);
+        assert(inner != 0 && outer != 0);
+        assert(fz_native_agg_set_i64(inner, 0, (uint64_t)(uint32_t)iteration) == 0);
+        assert(fz_native_agg_set_agg(outer, 0, inner) == 0);
+        assert(fz_native_agg_set_i64(outer, 1, (uint64_t)(uint32_t)(iteration + 1)) == 0);
+        fz_native_agg_frame_end(0);
+        assert(fz_native_agg_live_count() == 0);
+        if ((iteration % 1000) == 0) {{
+            assert(fz_native_mem_heap_live_bytes() == baseline);
+        }}
+    }}
+    assert(fz_native_mem_heap_live_bytes() == baseline);
+
+    pthread_t workers[8];
+    for (uintptr_t worker = 0; worker < 8; worker++) {{
+        assert(pthread_create(&workers[worker], NULL, churn_aggregates, (void*)worker) == 0);
+    }}
+    for (int worker = 0; worker < 8; worker++) {{
+        assert(pthread_join(workers[worker], NULL) == 0);
+    }}
+    assert(fz_native_agg_live_count() == 0);
+    assert(fz_native_mem_heap_live_bytes() == baseline);
+
+    fz_native_agg_frame_begin();
+    uint64_t alias = fz_native_agg_new(31, 1);
+    assert(alias != 0);
+    fz_native_agg_frame_begin();
+    fz_native_agg_frame_end(alias);
+    assert(fz_native_agg_live_count() == 1);
+    fz_native_agg_frame_end(0);
+    assert(fz_native_agg_live_count() == 0);
+    assert(fz_native_mem_heap_live_bytes() == baseline);
+    return 0;
+}}
+"#,
+        shim = render_native_runtime_shim(&[], &[], &[], &[])
+    );
+    let input = root.join("aggregate.c");
+    let binary = root.join("aggregate");
+    std::fs::write(&input, source).unwrap();
+    let compiled = Command::new("cc")
+        .arg(&input)
+        .args(["-O2", "-pthread", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert_eq!(run_native_exit(&binary), 0);
+    let sanitized_binary = root.join("aggregate-sanitized");
+    let sanitized = Command::new("cc")
+        .arg(&input)
+        .args([
+            "-O1",
+            "-g",
+            "-pthread",
+            "-lm",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+            "-fno-omit-frame-pointer",
+            "-o",
+        ])
+        .arg(&sanitized_binary)
+        .output()
+        .unwrap();
+    assert!(
+        sanitized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sanitized.stderr)
+    );
+    let asan_options = if cfg!(target_os = "macos") {
+        "detect_leaks=0:halt_on_error=1"
+    } else {
+        "detect_leaks=1:halt_on_error=1"
+    };
+    let sanitized_status = Command::new(&sanitized_binary)
+        .env("ASAN_OPTIONS", asan_options)
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .status()
+        .unwrap();
+    assert!(sanitized_status.success(), "{sanitized_status:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cross_backend_aggregate_liveness_stays_bounded_across_loops_and_awaits() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-aggregate-liveness-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("fozzy.toml"),
+        "[package]\nname=\"aggregate_liveness\"\nversion=\"0.1.0\"\n[[target.bin]]\nname=\"aggregate_liveness\"\npath=\"main.fzy\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.fzy"),
+        r#"use core.mem;
+use core.thread;
+
+struct Pair {
+    left: i32,
+    right: i32,
+}
+
+struct Nested {
+    first: Pair,
+    second: Pair,
+    marker: i32,
+}
+
+enum Wrapped {
+    Some(Nested),
+    None,
+}
+
+async fn choose(value: i32, first: bool) -> Pair {
+    defer mem.heap_live_bytes()
+    if first {
+        return Pair { left: value, right: value + 1 }
+    }
+    return Pair { left: value + 2, right: value + 3 }
+}
+
+async fn make_nested(value: i32) -> Nested {
+    let first = try await choose(value, true) catch Pair { left: -1, right: -1 }
+    let second = await choose(value, false)
+    return Nested { first: first, second: second, marker: value + 4 }
+}
+
+async fn make_wrapped(value: i32) -> Wrapped {
+    return Wrapped::Some(await make_nested(value))
+}
+
+fn score(value: Nested) -> i32 {
+    return value.first.left + value.first.right + value.second.left + value.second.right + value.marker
+}
+
+async fn run_batch(count: i32) -> i32 {
+    let warm = await make_nested(1)
+    if score(warm) != 15 { return 31 }
+    let baseline = mem.heap_live_bytes()
+    let mut index = 0
+    while index < count {
+        let wrapped = await make_wrapped(index)
+        let Wrapped::Some(value) = wrapped
+        let tupled = (value, index)
+        let (nested, original) = tupled
+        if original != index || score(nested) != index * 5 + 10 { return 32 }
+        index = index + 1
+    }
+    if mem.heap_live_bytes() > baseline { return 33 }
+    return 0
+}
+
+async fn main() -> i32 {
+    if mem.heap_set_limit(4194304) != 1 { return 34 }
+    if mem.heap_reserve(4194304) != 1 { return 35 }
+    mem.heap_freeze_growth()
+    return await run_batch(60000)
+}
+"#,
+    )
+    .unwrap();
+
+    for profile in [BuildProfile::Dev, BuildProfile::Release] {
+        for backend in ["cranelift", "llvm"] {
+            let compiled = compile_file_with_backend(&root, profile, Some(backend)).unwrap();
+            assert_eq!(compiled.status, "ok", "{profile:?}/{backend}: {compiled:?}");
+            let output = run_native_output(compiled.output.as_deref().unwrap());
+            assert!(
+                output.status.success(),
+                "{profile:?}/{backend}: {:?} stdout={} stderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cross_backend_physical_heap_enforces_fzbounds_over_real_runtime_storage() {
     let root = std::env::temp_dir().join(format!(
         "fzy-physical-framework-{}",

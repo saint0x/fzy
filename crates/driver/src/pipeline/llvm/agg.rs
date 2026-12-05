@@ -90,9 +90,17 @@ fn llvm_scalar_to_i64(ctx: &mut LlvmFuncCtx, value: LlvmValue) -> Result<LlvmVal
     }
 }
 
-fn llvm_flatten_aggregate_value(ctx: &mut LlvmFuncCtx, value: LlvmValue) -> Result<Vec<LlvmValue>> {
+fn llvm_flatten_aggregate_value(
+    ctx: &mut LlvmFuncCtx,
+    value: LlvmValue,
+    semantic_ty: Option<&ast::Type>,
+) -> Result<Vec<(LlvmValue, bool)>> {
     if let Some((len, element_ty)) = llvm_parse_array_ir_type_local(&value.ty) {
         let mut out = Vec::with_capacity(len * llvm_aggregate_width_for_ir_type(&element_ty));
+        let semantic_element_ty = match semantic_ty {
+            Some(ast::Type::Array { elem, .. }) => Some(elem.as_ref()),
+            _ => None,
+        };
         for index in 0..len {
             let extracted = ctx.value();
             ctx.code.push_str(&format!(
@@ -105,11 +113,17 @@ fn llvm_flatten_aggregate_value(ctx: &mut LlvmFuncCtx, value: LlvmValue) -> Resu
                     value: extracted,
                     ty: element_ty.clone(),
                 },
+                semantic_element_ty,
             )?);
         }
         return Ok(out);
     }
-    Ok(vec![llvm_scalar_to_i64(ctx, value)?])
+    Ok(vec![(
+        llvm_scalar_to_i64(ctx, value)?,
+        semantic_ty.is_some_and(|ty| {
+            native_type_is_runtime_aggregate(ty, &ctx.struct_defs, &ctx.enum_defs)
+        }),
+    )])
 }
 
 fn llvm_emit_aggregate_get_scalar(
@@ -354,13 +368,13 @@ pub(crate) fn llvm_local_is_aggregate(name: &str, ctx: &LlvmFuncCtx) -> bool {
 
 pub(crate) fn llvm_emit_aggregate_handle(
     tag: i32,
-    items: &[LlvmValue],
+    items: &[(LlvmValue, Option<ast::Type>)],
     ctx: &mut LlvmFuncCtx,
 ) -> Result<LlvmValue> {
     let flattened = items
         .iter()
         .cloned()
-        .map(|item| llvm_flatten_aggregate_value(ctx, item))
+        .map(|(item, ty)| llvm_flatten_aggregate_value(ctx, item, ty.as_ref()))
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .flatten()
@@ -371,11 +385,16 @@ pub(crate) fn llvm_emit_aggregate_handle(
         NATIVE_AGG_NEW_SYMBOL,
         flattened.len()
     ));
-    for (index, item) in flattened.into_iter().enumerate() {
+    for (index, (item, is_aggregate)) in flattened.into_iter().enumerate() {
         let status = ctx.value();
+        let setter = if is_aggregate {
+            NATIVE_AGG_SET_AGG_SYMBOL
+        } else {
+            NATIVE_AGG_SET_I64_SYMBOL
+        };
         ctx.code.push_str(&format!(
             "  {status} = call i32 @{}(i64 {handle}, i32 {index}, i64 {})\n",
-            NATIVE_AGG_SET_I64_SYMBOL, item.value
+            setter, item.value
         ));
     }
     Ok(LlvmValue {

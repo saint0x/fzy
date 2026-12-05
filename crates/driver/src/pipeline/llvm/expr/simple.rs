@@ -221,7 +221,18 @@ pub(crate) fn llvm_emit_simple_expr(
         ast::Expr::Tuple(items) => Some((|| {
             let mut rendered = Vec::with_capacity(items.len());
             for item in items {
-                rendered.push(llvm_emit_expr(item, ctx, string_literal_ids, task_ref_ids)?);
+                let semantic_ty = native_expr_type(
+                    item,
+                    &|name| ctx.local_types.get(name).cloned(),
+                    &|name| {
+                        ctx.function_sigs
+                            .get(name)
+                            .and_then(|sig| sig.ast_return_type.clone())
+                    },
+                    &ctx.struct_defs,
+                );
+                let value = llvm_emit_expr(item, ctx, string_literal_ids, task_ref_ids)?;
+                rendered.push((value, semantic_ty));
             }
             llvm_emit_aggregate_handle(0, &rendered, ctx)
         })()),
@@ -231,15 +242,33 @@ pub(crate) fn llvm_emit_simple_expr(
             string_literal_ids,
             task_ref_ids,
         )),
-        ast::Expr::StructInit { fields, .. } => Some((|| {
+        ast::Expr::StructInit { name, fields } => Some((|| {
             let mut rendered = Vec::with_capacity(fields.len());
-            for (_, value) in fields {
-                rendered.push(llvm_emit_expr(
-                    value,
-                    ctx,
-                    string_literal_ids,
-                    task_ref_ids,
-                )?);
+            for (field_name, value) in fields {
+                let semantic_ty = ctx
+                    .struct_defs
+                    .get(name)
+                    .and_then(|definition| {
+                        definition
+                            .fields
+                            .iter()
+                            .find(|field| field.name == *field_name)
+                    })
+                    .map(|field| field.ty.clone())
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| ctx.local_types.get(name).cloned(),
+                            &|name| {
+                                ctx.function_sigs
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            &ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = llvm_emit_expr(value, ctx, string_literal_ids, task_ref_ids)?;
+                rendered.push((rendered_value, semantic_ty));
             }
             llvm_emit_aggregate_handle(0, &rendered, ctx)
         })()),
@@ -252,21 +281,60 @@ pub(crate) fn llvm_emit_simple_expr(
             let key = format!("{enum_name}::{variant}");
             let tag = variant_tag_for_key(&key, &ctx.variant_tags);
             let mut rendered = Vec::with_capacity(payload.len() + named_payload.len());
-            for value in payload {
-                rendered.push(llvm_emit_expr(
-                    value,
-                    ctx,
-                    string_literal_ids,
-                    task_ref_ids,
-                )?);
+            let variant_def = ctx
+                .enum_defs
+                .get(enum_name)
+                .and_then(|definition| {
+                    definition
+                        .variants
+                        .iter()
+                        .find(|item| item.name == *variant)
+                })
+                .cloned();
+            for (index, value) in payload.iter().enumerate() {
+                let semantic_ty = variant_def
+                    .as_ref()
+                    .and_then(|definition| definition.payload.get(index))
+                    .cloned()
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| ctx.local_types.get(name).cloned(),
+                            &|name| {
+                                ctx.function_sigs
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            &ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = llvm_emit_expr(value, ctx, string_literal_ids, task_ref_ids)?;
+                rendered.push((rendered_value, semantic_ty));
             }
-            for (_, value) in named_payload {
-                rendered.push(llvm_emit_expr(
-                    value,
-                    ctx,
-                    string_literal_ids,
-                    task_ref_ids,
-                )?);
+            for (field_name, value) in named_payload {
+                let semantic_ty = variant_def
+                    .as_ref()
+                    .and_then(|definition| {
+                        definition
+                            .named_payload
+                            .iter()
+                            .find(|field| field.name == *field_name)
+                    })
+                    .map(|field| field.ty.clone())
+                    .or_else(|| {
+                        native_expr_type(
+                            value,
+                            &|name| ctx.local_types.get(name).cloned(),
+                            &|name| {
+                                ctx.function_sigs
+                                    .get(name)
+                                    .and_then(|sig| sig.ast_return_type.clone())
+                            },
+                            &ctx.struct_defs,
+                        )
+                    });
+                let rendered_value = llvm_emit_expr(value, ctx, string_literal_ids, task_ref_ids)?;
+                rendered.push((rendered_value, semantic_ty));
             }
             llvm_emit_aggregate_handle(tag, &rendered, ctx)
         })()),

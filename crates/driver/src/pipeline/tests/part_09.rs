@@ -745,7 +745,7 @@ fn llvm_lowering_declares_extern_c_import_without_defining_stub() {
 
 #[test]
 fn llvm_lowering_uses_native_aggregate_handles_for_aggregate_literals() {
-    let source = "struct Pair { left: i32, right: i32 }\nenum Maybe { Some(i32), None }\nfn main() -> i32 {\n    let pair = Pair { left: 3, right: 4 }\n    let tagged = Maybe::Some(9)\n    let tupled = (1, 2)\n    discard pair\n    discard tagged\n    discard tupled\n    return 0\n}\n";
+    let source = "struct Pair { left: i32, right: i32 }\nstruct Nested { pair: Pair }\nenum Maybe { Some(i32), None }\nfn main() -> i32 {\n    let pair = Pair { left: 3, right: 4 }\n    let nested = Nested { pair: pair }\n    let tagged = Maybe::Some(9)\n    let tupled = (1, 2)\n    discard nested\n    discard tagged\n    discard tupled\n    return 0\n}\n";
     let module = parser::parse(source, "agg_handles").expect("source should parse");
     let typed = hir::lower(&module);
     let fir = fir::build_owned(typed);
@@ -753,4 +753,63 @@ fn llvm_lowering_uses_native_aggregate_handles_for_aggregate_literals() {
     assert!(ir.contains("declare i64 @fz_native_agg_new(i32, i32)"));
     assert!(ir.contains("call i64 @fz_native_agg_new("));
     assert!(ir.contains("call i32 @fz_native_agg_set_i64("));
+    assert!(ir.contains("call i32 @fz_native_agg_set_agg("));
+    assert!(ir.contains("call void @fz_native_agg_frame_begin()"));
+    assert!(ir.contains("call void @fz_native_agg_frame_end(i64 0)"));
+}
+
+#[test]
+fn canonical_cfg_liveness_keeps_only_values_used_across_loop_edges() {
+    let cfg = ControlFlowCfg {
+        entry: 0,
+        blocks: vec![
+            ControlFlowBlock {
+                stmts: vec![
+                    ast::Stmt::Let {
+                        name: "carry".to_string(),
+                        mutable: true,
+                        ty: None,
+                        value: ast::Expr::Int(1),
+                    },
+                    ast::Stmt::Let {
+                        name: "dead".to_string(),
+                        mutable: false,
+                        ty: None,
+                        value: ast::Expr::Int(2),
+                    },
+                ],
+                terminator: ControlFlowTerminator::Jump {
+                    target: 1,
+                    edge: ControlFlowEdge::Normal,
+                },
+            },
+            ControlFlowBlock {
+                stmts: vec![ast::Stmt::Assign {
+                    target: "carry".to_string(),
+                    value: ast::Expr::Binary {
+                        op: ast::BinaryOp::Add,
+                        left: Box::new(ast::Expr::Ident("carry".to_string())),
+                        right: Box::new(ast::Expr::Int(1)),
+                    },
+                }],
+                terminator: ControlFlowTerminator::Branch {
+                    condition: ast::Expr::Ident("carry".to_string()),
+                    then_target: 1,
+                    else_target: 2,
+                },
+            },
+            ControlFlowBlock {
+                stmts: Vec::new(),
+                terminator: ControlFlowTerminator::Return(Some(ast::Expr::Ident(
+                    "carry".to_string(),
+                ))),
+            },
+        ],
+        loops: Vec::new(),
+    };
+    let live_out = cfg.live_out_names();
+    assert!(live_out[0].contains("carry"));
+    assert!(!live_out[0].contains("dead"));
+    assert!(live_out[1].contains("carry"));
+    assert!(live_out[2].is_empty());
 }
