@@ -405,6 +405,7 @@ mod tests {
                 }),
                 decisions: Vec::new(),
                 events: Vec::new(),
+                retention: crate::TraceRetention::default(),
                 replay_contract: crate::TraceReplayContract::default(),
                 summary: RunSummary {
                     status: ExitStatus::Pass,

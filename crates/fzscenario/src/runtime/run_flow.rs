@@ -64,6 +64,7 @@ pub fn run_scenario(
         memory,
         decisions,
         events,
+        event_retention,
         scenario_path,
         scenario_embedded,
     } = run;
@@ -116,6 +117,7 @@ pub fn run_scenario(
             replay_contract,
             report_summary.clone(),
         );
+        trace.retention = event_retention.clone();
         trace.memory = memory.as_ref().map(|m| m.to_trace());
         Some(trace)
     } else {
@@ -238,6 +240,7 @@ pub fn replay_loaded_trace(
         memory,
         decisions,
         events,
+        event_retention,
         scenario_path: _,
         scenario_embedded: _,
     } = run;
@@ -316,6 +319,7 @@ pub fn replay_loaded_trace(
             replay_contract,
             summary.clone(),
         );
+        profile_trace.retention = event_retention.clone();
         profile_trace.memory = memory.as_ref().map(|m| m.to_trace());
         Some(profile_trace)
     } else {

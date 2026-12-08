@@ -19,14 +19,22 @@ use crate::finalize::{
 use crate::{
     Config, ExitStatus, Finding, FindingKind, MemoryOptions, MemoryState, ProfileCaptureLevel,
     RecordCollisionPolicy, Reporter, RunIdentity, RunMode, RunSummary, ScenarioFile, ScenarioPath,
-    TraceEvent, TraceFile, should_emit_profile_artifacts, trace_replay_contract, wall_time_iso_utc,
-    write_trace_with_policy,
+    TraceEvent, TraceEventLog, TraceFile, TraceRetention, TraceRetentionLimits,
+    should_emit_profile_artifacts, trace_replay_contract, trace_retention_finding,
+    wall_time_iso_utc, write_trace_with_policy,
 };
 
 use crate::{FozzyError, FozzyResult};
 use crate::{HeapBudgetPolicy, heap_budget_findings_from_trace};
 
-type LastExec = (Vec<u8>, Vec<TraceEvent>, ExitStatus, Vec<Finding>);
+#[derive(Debug, Clone)]
+struct LastExec {
+    input: Vec<u8>,
+    events: Vec<TraceEvent>,
+    event_retention: TraceRetention,
+    status: ExitStatus,
+    findings: Vec<Finding>,
+}
 
 fn heap_budget_policy(config: &Config) -> HeapBudgetPolicy {
     HeapBudgetPolicy {
@@ -232,12 +240,13 @@ pub fn fuzz(
                 let _ = mem.free(id, executed);
             }
         }
-        last_exec = Some((
-            input.clone(),
-            exec.events.clone(),
-            exec.status,
-            exec.findings.clone(),
-        ));
+        last_exec = Some(LastExec {
+            input: input.clone(),
+            events: exec.events.clone(),
+            event_retention: exec.event_retention.clone(),
+            status: exec.status,
+            findings: exec.findings.clone(),
+        });
         executed += 1;
 
         let new_edges: Vec<u64> = exec
@@ -294,6 +303,7 @@ pub fn fuzz(
                 replay_contract.clone(),
                 summary.clone(),
             );
+            budget_trace.retention = exec.event_retention.clone();
             budget_trace.memory = memory_state
                 .as_ref()
                 .map(|m| m.clone().finalize().to_trace());
@@ -320,6 +330,7 @@ pub fn fuzz(
                 summary.clone(),
             );
             let mut trace = trace;
+            trace.retention = exec.event_retention.clone();
             trace.memory = memory_state
                 .as_ref()
                 .map(|m| m.clone().finalize().to_trace());
@@ -382,20 +393,25 @@ pub fn fuzz(
         memory: memory_report.as_ref().map(|m| m.summary.clone()),
         findings,
     };
-    let (profile_input, profile_events, profile_status, profile_findings) = last_exec
-        .clone()
-        .unwrap_or_else(|| (Vec::new(), Vec::new(), ExitStatus::Pass, Vec::new()));
+    let profile_exec = last_exec.clone().unwrap_or_else(|| LastExec {
+        input: Vec::new(),
+        events: Vec::new(),
+        event_retention: TraceRetention::default(),
+        status: ExitStatus::Pass,
+        findings: Vec::new(),
+    });
     let mut profile_summary = summary.clone();
-    profile_summary.status = profile_status;
-    profile_summary.findings = profile_findings;
-    let profile_replay_contract = trace_replay_contract(seed, &[], &profile_events);
+    profile_summary.status = profile_exec.status;
+    profile_summary.findings = profile_exec.findings.clone();
+    let profile_replay_contract = trace_replay_contract(seed, &[], &profile_exec.events);
     let mut profile_trace = TraceFile::new_fuzz_with_contract(
         target_string(target),
-        &profile_input,
-        profile_events,
+        &profile_exec.input,
+        profile_exec.events,
         profile_replay_contract,
         profile_summary,
     );
+    profile_trace.retention = profile_exec.event_retention;
     profile_trace.memory = memory_report.as_ref().map(|m| m.to_trace());
     let heap_findings =
         heap_budget_findings_from_trace(&profile_trace, &heap_budget_policy(config));
@@ -420,7 +436,7 @@ pub fn fuzz(
     )?;
     let profile_artifacts_summary = {
         let mut s = summary.clone();
-        s.status = profile_status;
+        s.status = profile_exec.status;
         s
     };
     let explicit_capture = opt.record_trace_to.is_some() || crash_trace_path.is_some();
@@ -449,21 +465,27 @@ pub fn fuzz(
     if let Some(record_path) = &opt.record_trace_to
         && crash_trace_path.is_none()
     {
-        let (input, events, exec_status, exec_findings) =
-            last_exec.unwrap_or_else(|| (Vec::new(), Vec::new(), ExitStatus::Pass, Vec::new()));
+        let last_exec = last_exec.unwrap_or_else(|| LastExec {
+            input: Vec::new(),
+            events: Vec::new(),
+            event_retention: TraceRetention::default(),
+            status: ExitStatus::Pass,
+            findings: Vec::new(),
+        });
         let mut trace_summary = summary.clone();
-        trace_summary.status = exec_status;
-        trace_summary.findings = exec_findings;
+        trace_summary.status = last_exec.status;
+        trace_summary.findings = last_exec.findings;
         trace_summary.identity.trace_path = Some(record_path.to_string_lossy().to_string());
-        let replay_contract = trace_replay_contract(seed, &[], &events);
+        let replay_contract = trace_replay_contract(seed, &[], &last_exec.events);
         let trace = TraceFile::new_fuzz_with_contract(
             target_string(target),
-            &input,
-            events,
+            &last_exec.input,
+            last_exec.events,
             replay_contract,
             trace_summary,
         );
         let mut trace = trace;
+        trace.retention = last_exec.event_retention;
         trace.memory = memory_report.as_ref().map(|m| m.to_trace());
         let written = write_trace_with_policy(&trace, record_path, opt.record_collision)?;
         summary.identity.trace_path = Some(written.to_string_lossy().to_string());
@@ -522,6 +544,7 @@ pub fn replay_fuzz_trace(config: &Config, trace: &TraceFile) -> FozzyResult<crat
         replay_contract,
         summary.clone(),
     );
+    profile_trace.retention = exec.event_retention.clone();
     profile_trace.memory = trace.memory.clone();
     let heap_findings =
         heap_budget_findings_from_trace(&profile_trace, &heap_budget_policy(config));
@@ -596,6 +619,7 @@ pub fn shrink_fuzz_trace(
         summary.clone(),
     );
     let mut trace_out = trace_out;
+    trace_out.retention = exec.event_retention;
     trace_out.memory = trace.memory.clone();
     trace_out.write_json(&out_path).map_err(|err| {
         FozzyError::Trace(format!(
@@ -622,7 +646,29 @@ struct FuzzExec {
     status: ExitStatus,
     findings: Vec<Finding>,
     events: Vec<TraceEvent>,
+    event_retention: TraceRetention,
     coverage: BTreeSet<u64>,
+}
+
+impl FuzzExec {
+    fn finish(
+        status: ExitStatus,
+        mut findings: Vec<Finding>,
+        events: TraceEventLog,
+        coverage: BTreeSet<u64>,
+    ) -> Self {
+        let (events, event_retention) = events.into_parts();
+        if let Some(finding) = trace_retention_finding(&event_retention) {
+            findings.push(finding);
+        }
+        Self {
+            status,
+            findings,
+            events,
+            event_retention,
+            coverage,
+        }
+    }
 }
 
 fn execute_target(config: &Config, target: &FuzzTarget, input: &[u8]) -> FozzyResult<FuzzExec> {
@@ -634,7 +680,7 @@ fn execute_target(config: &Config, target: &FuzzTarget, input: &[u8]) -> FozzyRe
                     supported_fuzz_targets().join(", ")
                 )));
             };
-            (plugin.exec)(input)
+            (plugin.exec)(config, input)
         }
         FuzzTarget::Scenario { path } => execute_scenario_target(config, path, input),
     }
@@ -643,7 +689,7 @@ fn execute_target(config: &Config, target: &FuzzTarget, input: &[u8]) -> FozzyRe
 #[derive(Clone, Copy)]
 struct FunctionTargetPlugin {
     id: &'static str,
-    exec: fn(&[u8]) -> FozzyResult<FuzzExec>,
+    exec: fn(&Config, &[u8]) -> FozzyResult<FuzzExec>,
 }
 
 const FUNCTION_TARGET_PLUGINS: &[FunctionTargetPlugin] = &[
@@ -674,7 +720,7 @@ fn supported_fuzz_targets() -> Vec<String> {
     out
 }
 
-fn execute_scenario_target(_config: &Config, path: &Path, input: &[u8]) -> FozzyResult<FuzzExec> {
+fn execute_scenario_target(config: &Config, path: &Path, input: &[u8]) -> FozzyResult<FuzzExec> {
     let seed = seed_from_input(input);
     let scenario_path = ScenarioPath::new(path.to_path_buf());
     let parsed = crate::Scenario::load_file(&scenario_path)?;
@@ -725,12 +771,9 @@ fn execute_scenario_target(_config: &Config, path: &Path, input: &[u8]) -> Fozzy
         ]),
     };
 
-    Ok(FuzzExec {
-        status,
-        findings,
-        events: vec![event],
-        coverage,
-    })
+    let mut events = TraceEventLog::new(TraceRetentionLimits::from_config(config), 1);
+    events.push(event);
+    Ok(FuzzExec::finish(status, findings, events, coverage))
 }
 
 #[derive(Clone)]
@@ -761,9 +804,12 @@ fn scenario_fuzz_memory() -> MemoryOptions {
     }
 }
 
-fn execute_kv(input: &[u8]) -> FozzyResult<FuzzExec> {
+fn execute_kv(config: &Config, input: &[u8]) -> FozzyResult<FuzzExec> {
     let mut map: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    let mut events = Vec::new();
+    let mut events = TraceEventLog::new(
+        TraceRetentionLimits::from_config(config),
+        input.len().min(config.trace_max_events),
+    );
     let mut findings = Vec::new();
     let mut coverage = BTreeSet::new();
 
@@ -823,12 +869,12 @@ fn execute_kv(input: &[u8]) -> FozzyResult<FuzzExec> {
                         location: None,
                     });
                     coverage.insert(stable_edge("assert:fail"));
-                    return Ok(FuzzExec {
-                        status: ExitStatus::Fail,
+                    return Ok(FuzzExec::finish(
+                        ExitStatus::Fail,
                         findings,
                         events,
                         coverage,
-                    });
+                    ));
                 }
                 coverage.insert(stable_edge("assert:pass"));
             }
@@ -839,12 +885,12 @@ fn execute_kv(input: &[u8]) -> FozzyResult<FuzzExec> {
                     message: "built-in target behavior: panic opcode reached".to_string(),
                     location: None,
                 });
-                return Ok(FuzzExec {
-                    status: ExitStatus::Crash,
+                return Ok(FuzzExec::finish(
+                    ExitStatus::Crash,
                     findings,
                     events,
                     coverage,
-                });
+                ));
             }
             0xFF => {
                 findings.push(Finding {
@@ -853,12 +899,12 @@ fn execute_kv(input: &[u8]) -> FozzyResult<FuzzExec> {
                     message: "built-in target behavior: hang opcode reached".to_string(),
                     location: None,
                 });
-                return Ok(FuzzExec {
-                    status: ExitStatus::Timeout,
+                return Ok(FuzzExec::finish(
+                    ExitStatus::Timeout,
                     findings,
                     events,
                     coverage,
-                });
+                ));
             }
             _ => {
                 // Unknown opcode: ignore, but count towards coverage.
@@ -867,18 +913,18 @@ fn execute_kv(input: &[u8]) -> FozzyResult<FuzzExec> {
         }
     }
 
-    Ok(FuzzExec {
-        status: ExitStatus::Pass,
+    Ok(FuzzExec::finish(
+        ExitStatus::Pass,
         findings,
         events,
         coverage,
-    })
+    ))
 }
 
-fn execute_utf8(input: &[u8]) -> FozzyResult<FuzzExec> {
+fn execute_utf8(config: &Config, input: &[u8]) -> FozzyResult<FuzzExec> {
     let mut coverage = BTreeSet::new();
     let mut findings = Vec::new();
-    let mut events = Vec::new();
+    let mut events = TraceEventLog::new(TraceRetentionLimits::from_config(config), 1);
 
     coverage.insert(stable_edge("utf8:entry"));
     events.push(TraceEvent {
@@ -898,12 +944,12 @@ fn execute_utf8(input: &[u8]) -> FozzyResult<FuzzExec> {
             message: "generated input is not valid utf-8 (built-in target behavior)".to_string(),
             location: None,
         });
-        return Ok(FuzzExec {
-            status: ExitStatus::Fail,
+        return Ok(FuzzExec::finish(
+            ExitStatus::Fail,
             findings,
             events,
             coverage,
-        });
+        ));
     }
 
     let Ok(s) = std::str::from_utf8(input) else {
@@ -918,12 +964,12 @@ fn execute_utf8(input: &[u8]) -> FozzyResult<FuzzExec> {
             message: "built-in target behavior: ASSERT_FAIL marker reached".to_string(),
             location: None,
         });
-        return Ok(FuzzExec {
-            status: ExitStatus::Fail,
+        return Ok(FuzzExec::finish(
+            ExitStatus::Fail,
             findings,
             events,
             coverage,
-        });
+        ));
     }
     if s.contains("PANIC") {
         coverage.insert(stable_edge("utf8:panic"));
@@ -933,12 +979,12 @@ fn execute_utf8(input: &[u8]) -> FozzyResult<FuzzExec> {
             message: "built-in target behavior: PANIC marker reached".to_string(),
             location: None,
         });
-        return Ok(FuzzExec {
-            status: ExitStatus::Crash,
+        return Ok(FuzzExec::finish(
+            ExitStatus::Crash,
             findings,
             events,
             coverage,
-        });
+        ));
     }
     if s.contains("TIMEOUT") {
         coverage.insert(stable_edge("utf8:timeout"));
@@ -948,21 +994,21 @@ fn execute_utf8(input: &[u8]) -> FozzyResult<FuzzExec> {
             message: "built-in target behavior: TIMEOUT marker reached".to_string(),
             location: None,
         });
-        return Ok(FuzzExec {
-            status: ExitStatus::Timeout,
+        return Ok(FuzzExec::finish(
+            ExitStatus::Timeout,
             findings,
             events,
             coverage,
-        });
+        ));
     }
 
     coverage.insert(stable_edge("utf8:pass"));
-    Ok(FuzzExec {
-        status: ExitStatus::Pass,
+    Ok(FuzzExec::finish(
+        ExitStatus::Pass,
         findings,
         events,
         coverage,
-    })
+    ))
 }
 
 fn parse_kv(input: &[u8], i: &mut usize) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -1199,7 +1245,8 @@ fn hex_val(b: u8) -> FozzyResult<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FuzzTarget, crash_trace_output_path, with_numeric_suffix};
+    use super::{FuzzTarget, crash_trace_output_path, execute_kv, with_numeric_suffix};
+    use crate::Config;
     use std::path::Path;
 
     #[test]
@@ -1224,5 +1271,26 @@ mod tests {
         let b: FuzzTarget = "tests/example.fozzy.json".parse().expect("path form");
         assert!(matches!(a, FuzzTarget::Scenario { .. }));
         assert!(matches!(b, FuzzTarget::Scenario { .. }));
+    }
+
+    #[test]
+    fn fuzz_event_retention_is_bounded_and_loss_is_explicit() {
+        let config = Config {
+            trace_max_events: 2,
+            trace_max_bytes: 4096,
+            ..Config::default()
+        };
+
+        let exec =
+            execute_kv(&config, &[0x00, 0x00, 0x00, 0x00]).expect("built-in target should execute");
+
+        assert_eq!(exec.events.len(), 2);
+        assert_eq!(exec.event_retention.retained_events, 2);
+        assert_eq!(exec.event_retention.dropped_events, 2);
+        assert!(
+            exec.findings
+                .iter()
+                .any(|finding| finding.title == "trace_retention_evicted")
+        );
     }
 }

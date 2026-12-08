@@ -57,6 +57,7 @@ fn sample_trace() -> TraceFile {
                 )]),
             },
         ],
+        retention: crate::TraceRetention::default(),
         replay_contract: crate::TraceReplayContract::default(),
         summary: RunSummary {
             status: ExitStatus::Pass,
@@ -125,6 +126,7 @@ fn sample_trace_without_heap() -> TraceFile {
                 fields: serde_json::Map::new(),
             },
         ],
+        retention: crate::TraceRetention::default(),
         replay_contract: crate::TraceReplayContract::default(),
         summary: RunSummary {
             status: ExitStatus::Pass,

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crate::{
     Config, Decision, DecisionLog, ExitStatus, Finding, FindingKind, FindingLocation,
     MemoryOptions, MemoryRunReport, MemoryState, Reporter, RunMode, RunSummary, Scenario,
-    ScenarioPath, ScenarioV1Steps, TraceEvent,
+    ScenarioPath, ScenarioV1Steps, TraceEvent, TraceEventLog, TraceRetention, TraceRetentionLimits,
+    trace_retention_finding,
 };
 
 use crate::host::{
@@ -313,13 +314,14 @@ pub(crate) struct ScenarioRun {
     pub(crate) memory: Option<MemoryRunReport>,
     pub(crate) decisions: DecisionLog,
     pub(crate) events: Vec<TraceEvent>,
+    pub(crate) event_retention: TraceRetention,
     pub(crate) scenario_path: PathBuf,
     pub(crate) scenario_embedded: ScenarioV1Steps,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scenario_inner(
-    _config: &Config,
+    config: &Config,
     _mode: RunMode,
     scenario_path: ScenarioPath,
     seed: u64,
@@ -339,7 +341,7 @@ pub(crate) fn run_scenario_inner(
         steps: loaded.steps.clone(),
     };
 
-    run_embedded_scenario_inner(
+    run_embedded_scenario_inner_with_retention(
         embedded,
         scenario_path.as_path().to_path_buf(),
         seed,
@@ -349,6 +351,7 @@ pub(crate) fn run_scenario_inner(
         fs_backend,
         http_backend,
         memory,
+        TraceRetentionLimits::from_config(config),
     )
 }
 
@@ -364,6 +367,33 @@ pub(crate) fn run_embedded_scenario_inner(
     http_backend: HttpBackend,
     memory: MemoryOptions,
 ) -> FozzyResult<ScenarioRun> {
+    run_embedded_scenario_inner_with_retention(
+        scenario,
+        scenario_path,
+        seed,
+        det,
+        timeout,
+        proc_backend,
+        fs_backend,
+        http_backend,
+        memory,
+        TraceRetentionLimits::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_embedded_scenario_inner_with_retention(
+    scenario: ScenarioV1Steps,
+    scenario_path: PathBuf,
+    seed: u64,
+    det: bool,
+    timeout: Option<Duration>,
+    proc_backend: ProcBackend,
+    fs_backend: FsBackend,
+    http_backend: HttpBackend,
+    memory: MemoryOptions,
+    retention_limits: TraceRetentionLimits,
+) -> FozzyResult<ScenarioRun> {
     let started = Instant::now();
     let deadline = timeout.map(|t| started + t);
     let mut ctx = ExecCtx::new(
@@ -375,6 +405,7 @@ pub(crate) fn run_embedded_scenario_inner(
         http_backend,
         memory,
         scenario_event_capacity(&scenario.steps),
+        retention_limits,
     );
     let start_virtual_ms = ctx.clock.now_ms();
     let mut scheduler = crate::DeterministicScheduler::new(crate::SchedulerMode::Fifo, seed);
@@ -474,7 +505,7 @@ fn scenario_event_capacity(steps: &[crate::Step]) -> usize {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scenario_replay_inner<'a>(
-    _config: &Config,
+    config: &Config,
     _mode: RunMode,
     scenario: &ScenarioV1Steps,
     scenario_path: &str,
@@ -512,6 +543,7 @@ pub(crate) fn run_scenario_replay_inner<'a>(
         http_backend,
         memory,
         scenario_event_capacity(&scenario.steps),
+        TraceRetentionLimits::from_config(config),
     );
     if let Some(d) = decisions {
         ctx.replay = Some(ReplayCursor::new(d));
@@ -690,7 +722,7 @@ struct ExecCtx<'a> {
     net_reorder: bool,
     memory: MemoryState,
     decisions: DecisionLog,
-    events: Vec<TraceEvent>,
+    events: TraceEventLog,
     findings: Vec<Finding>,
     replay: Option<ReplayCursor<'a>>,
     current_step_index: Option<usize>,
@@ -707,6 +739,7 @@ impl<'a> ExecCtx<'a> {
         http_backend: HttpBackend,
         memory: MemoryOptions,
         event_capacity: usize,
+        retention_limits: TraceRetentionLimits,
     ) -> Self {
         let seed_bytes = blake3::hash(&seed.to_le_bytes()).as_bytes().to_owned();
         let mut seed32 = [0u8; 32];
@@ -738,7 +771,7 @@ impl<'a> ExecCtx<'a> {
             net_reorder: false,
             memory: MemoryState::new(memory),
             decisions: DecisionLog::default(),
-            events: Vec::with_capacity(event_capacity),
+            events: TraceEventLog::new(retention_limits, event_capacity),
             findings: Vec::new(),
             replay: None,
             current_step_index: None,
@@ -930,12 +963,17 @@ impl<'a> ExecCtx<'a> {
             }
             memory_report = Some(report);
         }
+        let (events, event_retention) = self.events.into_parts();
+        if let Some(finding) = trace_retention_finding(&event_retention) {
+            self.findings.push(finding);
+        }
         ScenarioRun {
             status,
             findings: self.findings,
             memory: memory_report,
             decisions: self.decisions,
-            events: self.events,
+            events,
+            event_retention,
             scenario_path,
             scenario_embedded: embedded,
         }
@@ -3277,5 +3315,46 @@ mod tests {
             assert_eq!(replay_event.name, run_event.name);
             assert_eq!(replay_event.fields, run_event.fields);
         }
+    }
+
+    #[test]
+    fn scenario_trace_retention_is_bounded_and_loss_is_explicit() {
+        let scenario = ScenarioV1Steps {
+            version: 1,
+            name: "bounded-trace".to_string(),
+            steps: (0..4)
+                .map(|index| crate::Step::TraceEvent {
+                    name: format!("user_event_{index}"),
+                    fields: serde_json::Map::new(),
+                })
+                .collect(),
+        };
+
+        let run = run_embedded_scenario_inner_with_retention(
+            scenario,
+            PathBuf::from("bounded-trace.fozzy.json"),
+            11,
+            true,
+            None,
+            ProcBackend::Scripted,
+            FsBackend::Virtual,
+            HttpBackend::Scripted,
+            MemoryOptions::default(),
+            TraceRetentionLimits {
+                max_events: 3,
+                max_bytes: 4096,
+            },
+        )
+        .expect("bounded trace run should succeed");
+
+        assert_eq!(run.status, ExitStatus::Pass);
+        assert_eq!(run.events.len(), 3);
+        assert_eq!(run.event_retention.retained_events, 3);
+        assert_eq!(run.event_retention.dropped_events, 13);
+        assert!(run.event_retention.dropped_bytes > 0);
+        assert!(run.findings.iter().any(|finding| {
+            finding.title == "trace_retention_evicted"
+                && finding.message.contains("evicted 13 event(s)")
+        }));
     }
 }

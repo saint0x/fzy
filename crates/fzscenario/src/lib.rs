@@ -48,6 +48,8 @@ mod profile_cmd;
 mod reporting;
 #[path = "cmd/reporting_cmd.rs"]
 mod reporting_cmd;
+#[path = "runtime/retention.rs"]
+mod retention;
 #[path = "runtime/run_flow.rs"]
 mod run_flow;
 #[path = "model/scenario.rs"]
@@ -79,6 +81,7 @@ pub(crate) use memory::*;
 pub(crate) use memorycap::*;
 pub(crate) use profile_cmd::*;
 pub(crate) use reporting::*;
+pub(crate) use retention::*;
 pub(crate) use run_flow::*;
 pub(crate) use scenario::*;
 pub(crate) use timeline::*;

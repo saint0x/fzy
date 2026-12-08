@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::{
     CompatibilityInfo, Decision, ExploreTrace, FozzyError, FozzyResult, FuzzTrace, MemoryTrace,
-    RecordCollisionPolicy, RunMode, RunSummary, ScenarioV1Steps, VersionInfo,
+    RecordCollisionPolicy, RunMode, RunSummary, ScenarioV1Steps, TraceRetention, VersionInfo,
 };
 
 pub const CURRENT_TRACE_VERSION: u32 = 4;
@@ -48,6 +48,8 @@ pub struct TraceFile {
     pub memory: Option<MemoryTrace>,
     pub decisions: Vec<Decision>,
     pub events: Vec<TraceEvent>,
+    #[serde(default, skip_serializing_if = "TraceRetention::is_empty")]
+    pub retention: TraceRetention,
     #[serde(rename = "replayContract", default)]
     pub replay_contract: TraceReplayContract,
     pub summary: RunSummary,
@@ -184,6 +186,7 @@ impl TraceFile {
             memory: None,
             decisions,
             events,
+            retention: TraceRetention::default(),
             replay_contract,
             summary,
             checksum: None,
@@ -227,6 +230,7 @@ impl TraceFile {
             memory: None,
             decisions,
             events,
+            retention: TraceRetention::default(),
             replay_contract,
             summary,
             checksum: None,
@@ -265,6 +269,7 @@ impl TraceFile {
             memory: None,
             decisions,
             events,
+            retention: TraceRetention::default(),
             replay_contract,
             summary,
             checksum: None,
@@ -331,6 +336,7 @@ fn write_trace_json<W: Write>(
         memory: trace.memory.as_ref(),
         decisions: &trace.decisions,
         events: &trace.events,
+        retention: &trace.retention,
         replay_contract: &trace.replay_contract,
         summary: &trace.summary,
         checksum,
@@ -426,6 +432,8 @@ struct TraceWriteView<'a> {
     memory: Option<&'a MemoryTrace>,
     decisions: &'a [Decision],
     events: &'a [TraceEvent],
+    #[serde(default, skip_serializing_if = "TraceRetention::is_empty")]
+    retention: &'a TraceRetention,
     #[serde(rename = "replayContract")]
     replay_contract: &'a TraceReplayContract,
     summary: &'a RunSummary,
@@ -737,6 +745,34 @@ fn trace_verify_checks(trace: &TraceFile, warnings: &mut Vec<String>) -> Vec<Tra
             "runtime_events={} events={}",
             runtime_event_count,
             trace.events.len()
+        ),
+    });
+
+    let retention_ok = trace.retention.is_empty()
+        || (trace.retention.retained_events == trace.events.len()
+            && trace.retention.retained_events <= trace.retention.max_events
+            && trace.retention.retained_bytes <= trace.retention.max_bytes);
+    if !retention_ok {
+        warnings.push(format!(
+            "trace retention metadata is inconsistent: retained_events={} events={} retained_bytes={} max_events={} max_bytes={}",
+            trace.retention.retained_events,
+            trace.events.len(),
+            trace.retention.retained_bytes,
+            trace.retention.max_events,
+            trace.retention.max_bytes,
+        ));
+    }
+    checks.push(TraceVerifyCheck {
+        name: "retention_accounted".to_string(),
+        ok: retention_ok,
+        detail: format!(
+            "retained_events={} retained_bytes={} dropped_events={} dropped_bytes={} max_events={} max_bytes={}",
+            trace.retention.retained_events,
+            trace.retention.retained_bytes,
+            trace.retention.dropped_events,
+            trace.retention.dropped_bytes,
+            trace.retention.max_events,
+            trace.retention.max_bytes,
         ),
     });
 
@@ -1388,7 +1424,7 @@ mod tests {
     #[test]
     fn verify_report_includes_compatibility_and_replay_contract_checks() {
         let path = temp_file("compat.fozzy");
-        let trace = TraceFile::new(
+        let mut trace = TraceFile::new(
             RunMode::Run,
             None,
             Some(ScenarioV1Steps {
@@ -1414,6 +1450,14 @@ mod tests {
             ],
             sample_summary(None),
         );
+        trace.retention = TraceRetention {
+            max_events: 32,
+            max_bytes: 4096,
+            retained_events: 2,
+            retained_bytes: 128,
+            dropped_events: 7,
+            dropped_bytes: 512,
+        };
         trace.write_json(&path).expect("write");
 
         let verify = verify_trace_file(&path).expect("verify");
@@ -1432,6 +1476,12 @@ mod tests {
                 .checks
                 .iter()
                 .any(|check| check.name == "checkpoint_count_match" && check.ok)
+        );
+        assert!(
+            verify
+                .checks
+                .iter()
+                .any(|check| check.name == "retention_accounted" && check.ok)
         );
         assert!(verify.warnings.is_empty(), "{:#?}", verify.warnings);
     }

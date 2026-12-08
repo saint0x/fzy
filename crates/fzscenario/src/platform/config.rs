@@ -66,6 +66,14 @@ pub struct Config {
     /// Optional heap in-use budget in bytes (profile-derived).
     #[serde(default)]
     pub profile_heap_in_use_budget: Option<u64>,
+
+    /// Maximum diagnostic trace events retained in memory per run.
+    #[serde(default = "default_trace_max_events")]
+    pub trace_max_events: usize,
+
+    /// Maximum serialized diagnostic trace bytes retained in memory per run.
+    #[serde(default = "default_trace_max_bytes")]
+    pub trace_max_bytes: usize,
 }
 
 fn default_base_dir() -> PathBuf {
@@ -96,6 +104,14 @@ fn default_mem_artifacts() -> bool {
     true
 }
 
+fn default_trace_max_events() -> usize {
+    crate::DEFAULT_TRACE_MAX_EVENTS
+}
+
+fn default_trace_max_bytes() -> usize {
+    crate::DEFAULT_TRACE_MAX_BYTES
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -114,6 +130,8 @@ impl Default for Config {
             mem_artifacts: default_mem_artifacts(),
             profile_heap_alloc_budget: None,
             profile_heap_in_use_budget: None,
+            trace_max_events: default_trace_max_events(),
+            trace_max_bytes: default_trace_max_bytes(),
         }
     }
 }
@@ -142,5 +160,27 @@ impl Config {
 
     pub fn corpora_dir(&self) -> PathBuf {
         self.base_dir.join("corpora")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn trace_retention_limits_are_configurable_and_defaulted() {
+        let configured: Config = toml::from_str(
+            r#"
+trace_max_events = 17
+trace_max_bytes = 8192
+"#,
+        )
+        .expect("trace retention config should parse");
+        assert_eq!(configured.trace_max_events, 17);
+        assert_eq!(configured.trace_max_bytes, 8192);
+
+        let defaults: Config = toml::from_str("").expect("empty config should use defaults");
+        assert_eq!(defaults.trace_max_events, crate::DEFAULT_TRACE_MAX_EVENTS);
+        assert_eq!(defaults.trace_max_bytes, crate::DEFAULT_TRACE_MAX_BYTES);
     }
 }

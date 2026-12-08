@@ -4,13 +4,17 @@ This is the authoritative work-left ledger for the active compiler-hardening goa
 
 Scope decisions already made:
 
-- Formal Rocq/Iris proofs are not required for this goal. The required bar is executable soundness, negative tests, backend parity, deterministic traces, host-backed tests, and portability CI.
+- Formal Rocq/Iris proofs are not required for this goal. The required bar is executable soundness, negative tests, backend parity, deterministic traces, host-backed tests, and reproducible portability checks.
 - Project and file naming conventions may remain as optional, useful guidance. They must not be required by compiler, tooling, templates, or validation.
 - Production support requires clean target adapters for Linux and macOS on ARM64 and x86_64. Target-specific SIMD and toolchain behavior must stay behind those adapters.
+- GitHub Actions CI/CD is intentionally absent. Portability and release qualification must remain reproducible through the local Fozzy/Cargo harness and explicit release evidence rather than repository workflows.
 
 ## P0: Memory accounting and safety
 
 - [ ] Bound telemetry, trace, intern, and diagnostic retention so long-running processes cannot grow outside the managed-memory contract.
+  - [x] Bound scenario, fuzz, and distributed-exploration diagnostic event traces by configurable event-count and serialized-byte budgets; retain a deterministic tail and record machine-readable loss accounting in trace files and findings.
+  - [ ] Bound replay-critical decision logs with fail-closed count/byte budgets; never silently truncate data required for deterministic replay.
+  - [ ] Bound compiler/runtime intern tables, executor task traces, observability cardinality and payload bytes, and accumulated diagnostics; expose explicit saturation/loss accounting and soak-test every long-lived path.
 - [ ] Define and enforce memory contracts for capability providers, worker/thread stacks, foreign calls, GPU allocations, static storage, and other resources outside the managed heap. Reports must distinguish each resource class and must never imply that managed-heap limits equal RSS limits.
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
 - [ ] Finish the manual-memory surface end to end: allocation families, alignment, zeroing, resizing, ownership transfer, free, null/failure behavior, provenance, double-free/use-after-free prevention, freeze interaction, unsafe boundaries, diagnostics, and both-backend ABI parity.
@@ -71,7 +75,7 @@ Every supported item below still needs explicit parse/HIR/verification/native ex
 
 - [ ] Preserve LLVM and Cranelift library-build parity across static/shared/object artifacts, exports, relocations, link dependencies, incremental builds, and C ABI consumers.
 - [ ] Keep compiler/toolchain probing in explicit adapters: Apple Clang, Linux Clang/LLVM versions, opaque-pointer compatibility, linkers, system libraries, pthreads, and architecture flags.
-- [ ] Expand native portability CI beyond focused regressions into representative workspace, CLI, library consumer, runtime stress, sanitizer, optimized, and packaging checks on Linux/macOS x86_64/ARM64.
+- [ ] Expand native portability qualification beyond focused regressions into representative workspace, CLI, library consumer, runtime stress, sanitizer, optimized, and packaging checks on Linux/macOS x86_64/ARM64 through the local release harness.
 - [ ] Qualify sanitizers and analyzers where supported: ASan, UBSan, TSan, leak detection, LLVM verification, malformed-IR rejection, and race/deadlock stress.
 - [ ] Ensure unsupported target/toolchain combinations fail early with actionable diagnostics rather than silently selecting an incompatible fallback.
 
