@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    Config, Decision, DecisionLog, ExitStatus, Finding, FindingKind, FindingLocation,
-    MemoryOptions, MemoryRunReport, MemoryState, Reporter, RunMode, RunSummary, Scenario,
-    ScenarioPath, ScenarioV1Steps, TraceEvent, TraceEventLog, TraceRetention, TraceRetentionLimits,
-    trace_retention_finding,
+    Config, Decision, DecisionLog, DecisionRetention, DecisionRetentionLimits, ExitStatus, Finding,
+    FindingKind, FindingLocation, MemoryOptions, MemoryRunReport, MemoryState, Reporter, RunMode,
+    RunSummary, Scenario, ScenarioPath, ScenarioV1Steps, TraceEvent, TraceEventLog, TraceRetention,
+    TraceRetentionLimits, decision_budget_finding, trace_retention_finding,
 };
 
 use crate::host::{
@@ -313,6 +313,7 @@ pub(crate) struct ScenarioRun {
     pub(crate) findings: Vec<Finding>,
     pub(crate) memory: Option<MemoryRunReport>,
     pub(crate) decisions: DecisionLog,
+    pub(crate) decision_retention: DecisionRetention,
     pub(crate) events: Vec<TraceEvent>,
     pub(crate) event_retention: TraceRetention,
     pub(crate) scenario_path: PathBuf,
@@ -341,7 +342,7 @@ pub(crate) fn run_scenario_inner(
         steps: loaded.steps.clone(),
     };
 
-    run_embedded_scenario_inner_with_retention(
+    run_embedded_scenario_inner_with_limits(
         embedded,
         scenario_path.as_path().to_path_buf(),
         seed,
@@ -351,6 +352,7 @@ pub(crate) fn run_scenario_inner(
         fs_backend,
         http_backend,
         memory,
+        DecisionRetentionLimits::from_config(config),
         TraceRetentionLimits::from_config(config),
     )
 }
@@ -367,7 +369,7 @@ pub(crate) fn run_embedded_scenario_inner(
     http_backend: HttpBackend,
     memory: MemoryOptions,
 ) -> FozzyResult<ScenarioRun> {
-    run_embedded_scenario_inner_with_retention(
+    run_embedded_scenario_inner_with_limits(
         scenario,
         scenario_path,
         seed,
@@ -377,12 +379,13 @@ pub(crate) fn run_embedded_scenario_inner(
         fs_backend,
         http_backend,
         memory,
+        DecisionRetentionLimits::default(),
         TraceRetentionLimits::default(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_embedded_scenario_inner_with_retention(
+pub(crate) fn run_embedded_scenario_inner_with_limits(
     scenario: ScenarioV1Steps,
     scenario_path: PathBuf,
     seed: u64,
@@ -392,6 +395,7 @@ fn run_embedded_scenario_inner_with_retention(
     fs_backend: FsBackend,
     http_backend: HttpBackend,
     memory: MemoryOptions,
+    decision_limits: DecisionRetentionLimits,
     retention_limits: TraceRetentionLimits,
 ) -> FozzyResult<ScenarioRun> {
     let started = Instant::now();
@@ -405,6 +409,7 @@ fn run_embedded_scenario_inner_with_retention(
         http_backend,
         memory,
         scenario_event_capacity(&scenario.steps),
+        decision_limits,
         retention_limits,
     );
     let start_virtual_ms = ctx.clock.now_ms();
@@ -458,12 +463,13 @@ fn run_embedded_scenario_inner_with_retention(
 }
 
 pub(crate) fn run_embedded_steps_for_fuzz(
+    config: &Config,
     scenario: &ScenarioV1Steps,
     scenario_path: &Path,
     seed: u64,
     memory: MemoryOptions,
 ) -> FozzyResult<(ExitStatus, Vec<Finding>)> {
-    let run = run_embedded_scenario_inner(
+    let run = run_embedded_scenario_inner_with_limits(
         scenario.clone(),
         scenario_path.to_path_buf(),
         seed,
@@ -473,6 +479,8 @@ pub(crate) fn run_embedded_steps_for_fuzz(
         FsBackend::Virtual,
         HttpBackend::Scripted,
         memory,
+        DecisionRetentionLimits::from_config(config),
+        TraceRetentionLimits::from_config(config),
     )?;
     Ok((run.status, run.findings))
 }
@@ -543,6 +551,7 @@ pub(crate) fn run_scenario_replay_inner<'a>(
         http_backend,
         memory,
         scenario_event_capacity(&scenario.steps),
+        DecisionRetentionLimits::from_config(config),
         TraceRetentionLimits::from_config(config),
     );
     if let Some(d) = decisions {
@@ -739,6 +748,7 @@ impl<'a> ExecCtx<'a> {
         http_backend: HttpBackend,
         memory: MemoryOptions,
         event_capacity: usize,
+        decision_limits: DecisionRetentionLimits,
         retention_limits: TraceRetentionLimits,
     ) -> Self {
         let seed_bytes = blake3::hash(&seed.to_le_bytes()).as_bytes().to_owned();
@@ -770,7 +780,7 @@ impl<'a> ExecCtx<'a> {
             net_drop_rate: 0.0,
             net_reorder: false,
             memory: MemoryState::new(memory),
-            decisions: DecisionLog::default(),
+            decisions: DecisionLog::new(decision_limits),
             events: TraceEventLog::new(retention_limits, event_capacity),
             findings: Vec::new(),
             replay: None,
@@ -967,11 +977,19 @@ impl<'a> ExecCtx<'a> {
         if let Some(finding) = trace_retention_finding(&event_retention) {
             self.findings.push(finding);
         }
+        let decision_retention = self.decisions.retention();
+        if let Some(finding) = decision_budget_finding(&decision_retention) {
+            self.findings.push(finding);
+            if status == ExitStatus::Pass {
+                status = ExitStatus::Fail;
+            }
+        }
         ScenarioRun {
             status,
             findings: self.findings,
             memory: memory_report,
             decisions: self.decisions,
+            decision_retention,
             events,
             event_retention,
             scenario_path,
@@ -2959,7 +2977,7 @@ impl<'a> ExecCtx<'a> {
         let replay = self.replay;
         let checkpoint = self.checkpoint();
         self.replay = None;
-        self.decisions = DecisionLog::default();
+        self.decisions.clear();
         self.events.clear();
         self.findings.clear();
         for s in steps {
@@ -3330,7 +3348,7 @@ mod tests {
                 .collect(),
         };
 
-        let run = run_embedded_scenario_inner_with_retention(
+        let run = run_embedded_scenario_inner_with_limits(
             scenario,
             PathBuf::from("bounded-trace.fozzy.json"),
             11,
@@ -3340,6 +3358,7 @@ mod tests {
             FsBackend::Virtual,
             HttpBackend::Scripted,
             MemoryOptions::default(),
+            DecisionRetentionLimits::default(),
             TraceRetentionLimits {
                 max_events: 3,
                 max_bytes: 4096,
@@ -3356,5 +3375,51 @@ mod tests {
             finding.title == "trace_retention_evicted"
                 && finding.message.contains("evicted 13 event(s)")
         }));
+    }
+
+    #[test]
+    fn scenario_decision_budget_fails_closed_without_growing_the_log() {
+        let scenario = ScenarioV1Steps {
+            version: 1,
+            name: "bounded-decisions".to_string(),
+            steps: vec![
+                crate::Step::TraceEvent {
+                    name: "first".to_string(),
+                    fields: serde_json::Map::new(),
+                },
+                crate::Step::TraceEvent {
+                    name: "second".to_string(),
+                    fields: serde_json::Map::new(),
+                },
+            ],
+        };
+
+        let run = run_embedded_scenario_inner_with_limits(
+            scenario,
+            PathBuf::from("bounded-decisions.fozzy.json"),
+            13,
+            true,
+            None,
+            ProcBackend::Scripted,
+            FsBackend::Virtual,
+            HttpBackend::Scripted,
+            MemoryOptions::default(),
+            DecisionRetentionLimits {
+                max_events: 1,
+                max_bytes: 4096,
+            },
+            TraceRetentionLimits::default(),
+        )
+        .expect("decision budget run should complete fail-closed");
+
+        assert_eq!(run.status, ExitStatus::Fail);
+        assert_eq!(run.decisions.decisions.len(), 1);
+        assert_eq!(run.decision_retention.retained_events, 1);
+        assert!(run.decision_retention.rejected_events > 0);
+        assert!(
+            run.findings
+                .iter()
+                .any(|finding| finding.title == "decision_budget_exceeded")
+        );
     }
 }

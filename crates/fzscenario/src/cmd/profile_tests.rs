@@ -30,6 +30,7 @@ fn sample_trace() -> TraceFile {
         explore: None,
         memory: None,
         decisions: Vec::new(),
+        decision_retention: crate::DecisionRetention::default(),
         events: vec![
             TraceEvent {
                 time_ms: 1,
@@ -109,6 +110,7 @@ fn sample_trace_without_heap() -> TraceFile {
         explore: None,
         memory: None,
         decisions: Vec::new(),
+        decision_retention: crate::DecisionRetention::default(),
         events: vec![
             TraceEvent {
                 time_ms: 1,

@@ -15,11 +15,12 @@ use crate::finalize::{
     write_summary_report,
 };
 use crate::{
-    Config, DistributedInvariant, DistributedStep, ExitStatus, Finding, FindingKind, FsBackend,
-    HttpBackend, MemoryRunReport, MemoryState, ProcBackend, ProfileCaptureLevel,
-    RecordCollisionPolicy, Reporter, RunIdentity, RunMode, RunSummary, ScenarioFile, ScenarioPath,
-    ScenarioV1Distributed, ScenarioV1Steps, TraceEvent, TraceEventLog, TraceFile, TraceRetention,
-    TraceRetentionLimits, should_emit_profile_artifacts, trace_replay_contract,
+    Config, DecisionLog, DecisionRetention, DecisionRetentionLimits, DistributedInvariant,
+    DistributedStep, ExitStatus, Finding, FindingKind, FsBackend, HttpBackend, MemoryRunReport,
+    MemoryState, ProcBackend, ProfileCaptureLevel, RecordCollisionPolicy, Reporter, RunIdentity,
+    RunMode, RunSummary, ScenarioFile, ScenarioPath, ScenarioV1Distributed, ScenarioV1Steps,
+    TraceEvent, TraceEventLog, TraceFile, TraceRetention, TraceRetentionLimits,
+    decision_budget_finding, should_emit_profile_artifacts, trace_replay_contract,
     trace_retention_finding, wall_time_iso_utc, write_trace_with_policy,
 };
 
@@ -33,20 +34,36 @@ type ExploreExecResult = (
     TraceRetention,
     u64,
     Vec<crate::Decision>,
+    DecisionRetention,
 );
 
 fn finish_explore_exec(
-    status: ExitStatus,
+    mut status: ExitStatus,
     mut findings: Vec<Finding>,
     events: TraceEventLog,
     delivered: u64,
-    decisions: Vec<crate::Decision>,
+    decisions: DecisionLog,
 ) -> ExploreExecResult {
     let (events, retention) = events.into_parts();
     if let Some(finding) = trace_retention_finding(&retention) {
         findings.push(finding);
     }
-    (status, findings, events, retention, delivered, decisions)
+    let decision_retention = decisions.retention();
+    if let Some(finding) = decision_budget_finding(&decision_retention) {
+        findings.push(finding);
+        if status == ExitStatus::Pass {
+            status = ExitStatus::Fail;
+        }
+    }
+    (
+        status,
+        findings,
+        events,
+        retention,
+        delivered,
+        decisions.decisions,
+        decision_retention,
+    )
 }
 
 enum LoadedExploreScenario {
@@ -203,14 +220,16 @@ fn explore_distributed_scenario(
 
     apply_faults_preset(scenario, opt.faults.as_deref())?;
     apply_checker_override(scenario, opt.checker.as_deref())?;
-    let (status, findings, events, retention, delivered, decisions) = run_explore_inner(
-        scenario,
-        seed,
-        opt.schedule,
-        opt.steps,
-        opt.time,
-        TraceRetentionLimits::from_config(config),
-    )?;
+    let (status, findings, events, retention, delivered, decisions, decision_retention) =
+        run_explore_inner(
+            scenario,
+            seed,
+            opt.schedule,
+            opt.steps,
+            opt.time,
+            DecisionRetentionLimits::from_config(config),
+            TraceRetentionLimits::from_config(config),
+        )?;
     let _ = delivered;
     let memory_report = if opt.memory.track {
         Some(MemoryState::new(opt.memory.clone()).finalize())
@@ -253,6 +272,7 @@ fn explore_distributed_scenario(
         replay_contract.clone(),
         summary.clone(),
     );
+    profile_trace.decision_retention = decision_retention.clone();
     profile_trace.retention = retention.clone();
     profile_trace.memory = memory_report.as_ref().map(|m| m.to_trace());
     let heap_findings =
@@ -279,6 +299,7 @@ fn explore_distributed_scenario(
             summary.clone(),
         );
         let mut trace = trace;
+        trace.decision_retention = decision_retention.clone();
         trace.retention = retention.clone();
         trace.memory = memory_report.as_ref().map(|m| m.to_trace());
         let written = write_trace_with_policy(&trace, &out, opt.record_collision)?;
@@ -317,7 +338,7 @@ fn explore_steps_scenario(
     let started_at = wall_time_iso_utc();
     let started = Instant::now();
 
-    let run = crate::run_embedded_scenario_inner(
+    let run = crate::run_embedded_scenario_inner_with_limits(
         scenario,
         scenario_path.as_path().to_path_buf(),
         seed,
@@ -327,6 +348,8 @@ fn explore_steps_scenario(
         FsBackend::Virtual,
         HttpBackend::Scripted,
         opt.memory.clone(),
+        crate::DecisionRetentionLimits::from_config(config),
+        TraceRetentionLimits::from_config(config),
     )?;
     let finished_at = wall_time_iso_utc();
     let (duration_ms, duration_ns) = crate::duration_fields(started.elapsed());
@@ -361,6 +384,8 @@ fn explore_steps_scenario(
         replay_contract,
         summary.clone(),
     );
+    profile_trace.decision_retention = run.decision_retention.clone();
+    profile_trace.retention = run.event_retention.clone();
     profile_trace.memory = run.memory.as_ref().map(|m| m.to_trace());
     let heap_findings =
         heap_budget_findings_from_trace(&profile_trace, &heap_budget_policy(config));
@@ -410,13 +435,15 @@ pub fn replay_explore_trace(config: &Config, trace: &TraceFile) -> FozzyResult<c
     let started_at = wall_time_iso_utc();
     let finished_at = wall_time_iso_utc();
 
-    let (status, findings, events, retention, _delivered, _decisions) = run_explore_replay_inner(
-        &explore.scenario,
-        seed,
-        explore.schedule,
-        &trace.decisions,
-        TraceRetentionLimits::from_config(config),
-    )?;
+    let (status, findings, events, retention, _delivered, replay_decisions, decision_retention) =
+        run_explore_replay_inner(
+            &explore.scenario,
+            seed,
+            explore.schedule,
+            &trace.decisions,
+            DecisionRetentionLimits::from_config(config),
+            TraceRetentionLimits::from_config(config),
+        )?;
     let memory_report = trace.memory.as_ref().map(|m| MemoryRunReport {
         schema_version: "fozzy.memory_report.v1".to_string(),
         options: m.options.clone(),
@@ -458,14 +485,15 @@ pub fn replay_explore_trace(config: &Config, trace: &TraceFile) -> FozzyResult<c
         memory: trace.memory.as_ref().map(|m| m.summary.clone()),
         findings,
     };
-    let replay_contract = trace_replay_contract(seed, &trace.decisions, &events);
+    let replay_contract = trace_replay_contract(seed, &replay_decisions, &events);
     let mut profile_trace = TraceFile::new_explore_with_contract(
         explore.clone(),
-        trace.decisions.clone(),
+        replay_decisions,
         events.clone(),
         replay_contract,
         summary.clone(),
     );
+    profile_trace.decision_retention = decision_retention;
     profile_trace.retention = retention;
     profile_trace.memory = memory_report.as_ref().map(|m| m.to_trace());
     let heap_findings =
@@ -529,14 +557,22 @@ pub fn shrink_explore_trace(
                     continue;
                 }
 
-                let (status, _findings, _events, _retention, _delivered, _decisions) =
-                    run_explore_replay_inner(
-                        &explore.scenario,
-                        seed,
-                        explore.schedule,
-                        &trial,
-                        TraceRetentionLimits::from_config(config),
-                    )?;
+                let (
+                    status,
+                    _findings,
+                    _events,
+                    _retention,
+                    _delivered,
+                    _decisions,
+                    _decision_retention,
+                ) = run_explore_replay_inner(
+                    &explore.scenario,
+                    seed,
+                    explore.schedule,
+                    &trial,
+                    DecisionRetentionLimits::from_config(config),
+                    TraceRetentionLimits::from_config(config),
+                )?;
                 if crate::shrink_status_matches(target_status, status) {
                     candidate = trial;
                     improved = true;
@@ -581,15 +617,23 @@ pub fn shrink_explore_trace(
                     steps: trial.clone(),
                     invariants: shrunk_scenario.invariants.clone(),
                 };
-                let (status, _findings, _events, _retention, _delivered, _decisions) =
-                    run_explore_inner(
-                        &trial_scenario,
-                        seed,
-                        explore.schedule,
-                        None,
-                        Some(Duration::from_secs(2)),
-                        TraceRetentionLimits::from_config(config),
-                    )?;
+                let (
+                    status,
+                    _findings,
+                    _events,
+                    _retention,
+                    _delivered,
+                    _decisions,
+                    _decision_retention,
+                ) = run_explore_inner(
+                    &trial_scenario,
+                    seed,
+                    explore.schedule,
+                    None,
+                    Some(Duration::from_secs(2)),
+                    DecisionRetentionLimits::from_config(config),
+                    TraceRetentionLimits::from_config(config),
+                )?;
                 if crate::shrink_status_matches(target_status, status) {
                     steps = trial;
                     improved = true;
@@ -612,7 +656,7 @@ pub fn shrink_explore_trace(
         .clone()
         .unwrap_or_else(|| crate::default_min_trace_path(trace_path.as_path()));
 
-    let (status, findings, events, retention, _delivered, out_decisions) =
+    let (status, findings, events, retention, _delivered, out_decisions, decision_retention) =
         if opt.minimize == crate::ShrinkMinimize::All {
             let trial = run_explore_inner(
                 &shrunk_scenario,
@@ -620,6 +664,7 @@ pub fn shrink_explore_trace(
                 explore.schedule,
                 None,
                 Some(Duration::from_secs(2)),
+                DecisionRetentionLimits::from_config(config),
                 TraceRetentionLimits::from_config(config),
             )?;
             if crate::shrink_status_matches(target_status, trial.0) {
@@ -630,6 +675,7 @@ pub fn shrink_explore_trace(
                     seed,
                     explore.schedule,
                     &best_decisions,
+                    DecisionRetentionLimits::from_config(config),
                     TraceRetentionLimits::from_config(config),
                 )?
             }
@@ -639,6 +685,7 @@ pub fn shrink_explore_trace(
                 seed,
                 explore.schedule,
                 &best_decisions,
+                DecisionRetentionLimits::from_config(config),
                 TraceRetentionLimits::from_config(config),
             )?
         };
@@ -683,6 +730,7 @@ pub fn shrink_explore_trace(
         replay_contract,
         summary.clone(),
     );
+    trace_out.decision_retention = decision_retention;
     trace_out.retention = retention;
     trace_out.write_json(&out_path).map_err(|err| {
         FozzyError::Trace(format!(
@@ -761,12 +809,13 @@ pub(crate) fn execute_explore_for_fuzz(
     scenario: &ScenarioV1Explore,
     seed: u64,
 ) -> FozzyResult<(ExitStatus, Vec<Finding>)> {
-    let (status, findings, _, _, _, _) = run_explore_inner(
+    let (status, findings, _, _, _, _, _) = run_explore_inner(
         scenario,
         seed,
         ScheduleStrategy::CoverageGuided,
         Some(200),
         None,
+        DecisionRetentionLimits::default(),
         TraceRetentionLimits::default(),
     )?;
     Ok((status, findings))
@@ -786,6 +835,7 @@ fn run_explore_inner(
     schedule: ScheduleStrategy,
     max_steps: Option<u64>,
     max_time: Option<Duration>,
+    decision_limits: DecisionRetentionLimits,
     retention_limits: TraceRetentionLimits,
 ) -> FozzyResult<ExploreExecResult> {
     let mut rng = rng_from_seed(seed);
@@ -814,7 +864,7 @@ fn run_explore_inner(
     let expected_events = scenario.steps.len().saturating_mul(2);
     let mut events = TraceEventLog::new(retention_limits, expected_events);
     let mut findings = Vec::new();
-    let mut decisions: Vec<crate::Decision> = Vec::new();
+    let mut decisions = DecisionLog::new(decision_limits);
     let mut seen_strategy_edges: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut delivered = 0u64;
     let mut time_ms = 0u64;
@@ -1012,6 +1062,7 @@ fn run_explore_replay_inner(
     seed: u64,
     schedule: ScheduleStrategy,
     decisions: &[crate::Decision],
+    decision_limits: DecisionRetentionLimits,
     retention_limits: TraceRetentionLimits,
 ) -> FozzyResult<ExploreExecResult> {
     // Replay uses the recorded "deliver:<id>" sequence (encoded in Step name for v0.2).
@@ -1038,6 +1089,10 @@ fn run_explore_replay_inner(
     let expected_events = scenario.steps.len().saturating_mul(2);
     let mut events = TraceEventLog::new(retention_limits, expected_events);
     let mut findings = Vec::new();
+    let mut recorded_decisions = DecisionLog::new(decision_limits);
+    for decision in decisions {
+        recorded_decisions.push(decision.clone());
+    }
     let mut delivered = 0u64;
     let mut time_ms = 0u64;
 
@@ -1165,7 +1220,7 @@ fn run_explore_replay_inner(
                 findings,
                 events,
                 delivered,
-                decisions.to_vec(),
+                recorded_decisions,
             ));
         }
     }
@@ -1254,7 +1309,7 @@ fn run_explore_replay_inner(
             findings,
             events,
             delivered,
-            decisions.to_vec(),
+            recorded_decisions,
         ));
     }
 
@@ -1263,7 +1318,7 @@ fn run_explore_replay_inner(
         findings,
         events,
         delivered,
-        decisions.to_vec(),
+        recorded_decisions,
     ))
 }
 
@@ -1814,12 +1869,13 @@ mod tests {
             invariants: Vec::new(),
         };
 
-        let (_, findings, events, retention, _, _) = run_explore_inner(
+        let (_, findings, events, retention, _, _, _) = run_explore_inner(
             &scenario,
             7,
             ScheduleStrategy::Fifo,
             Some(10),
             None,
+            DecisionRetentionLimits::default(),
             TraceRetentionLimits {
                 max_events: 2,
                 max_bytes: 4096,
@@ -1834,6 +1890,45 @@ mod tests {
             findings
                 .iter()
                 .any(|finding| finding.title == "trace_retention_evicted")
+        );
+    }
+
+    #[test]
+    fn explore_decision_budget_fails_closed_without_growing_the_log() {
+        let scenario = ScenarioV1Explore {
+            version: 1,
+            name: "bounded-decisions".to_string(),
+            nodes: vec!["n0".to_string(), "n1".to_string(), "n2".to_string()],
+            steps: vec![DistributedStep::ClientPut {
+                node: "n0".to_string(),
+                key: "k".to_string(),
+                value: "v".to_string(),
+            }],
+            invariants: Vec::new(),
+        };
+
+        let (status, findings, _, _, _, decisions, retention) = run_explore_inner(
+            &scenario,
+            19,
+            ScheduleStrategy::Fifo,
+            Some(10),
+            None,
+            DecisionRetentionLimits {
+                max_events: 1,
+                max_bytes: 4096,
+            },
+            TraceRetentionLimits::default(),
+        )
+        .expect("exploration should complete fail-closed");
+
+        assert_eq!(status, ExitStatus::Fail);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(retention.retained_events, 1);
+        assert!(retention.rejected_events > 0);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.title == "decision_budget_exceeded")
         );
     }
 }

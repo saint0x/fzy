@@ -74,6 +74,14 @@ pub struct Config {
     /// Maximum serialized diagnostic trace bytes retained in memory per run.
     #[serde(default = "default_trace_max_bytes")]
     pub trace_max_bytes: usize,
+
+    /// Maximum replay-critical decisions retained per run before failing closed.
+    #[serde(default = "default_decision_max_events")]
+    pub decision_max_events: usize,
+
+    /// Maximum serialized replay-critical decision bytes retained per run before failing closed.
+    #[serde(default = "default_decision_max_bytes")]
+    pub decision_max_bytes: usize,
 }
 
 fn default_base_dir() -> PathBuf {
@@ -112,6 +120,14 @@ fn default_trace_max_bytes() -> usize {
     crate::DEFAULT_TRACE_MAX_BYTES
 }
 
+fn default_decision_max_events() -> usize {
+    crate::DEFAULT_DECISION_MAX_EVENTS
+}
+
+fn default_decision_max_bytes() -> usize {
+    crate::DEFAULT_DECISION_MAX_BYTES
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -132,6 +148,8 @@ impl Default for Config {
             profile_heap_in_use_budget: None,
             trace_max_events: default_trace_max_events(),
             trace_max_bytes: default_trace_max_bytes(),
+            decision_max_events: default_decision_max_events(),
+            decision_max_bytes: default_decision_max_bytes(),
         }
     }
 }
@@ -173,14 +191,26 @@ mod tests {
             r#"
 trace_max_events = 17
 trace_max_bytes = 8192
+decision_max_events = 11
+decision_max_bytes = 4096
 "#,
         )
         .expect("trace retention config should parse");
         assert_eq!(configured.trace_max_events, 17);
         assert_eq!(configured.trace_max_bytes, 8192);
+        assert_eq!(configured.decision_max_events, 11);
+        assert_eq!(configured.decision_max_bytes, 4096);
 
         let defaults: Config = toml::from_str("").expect("empty config should use defaults");
         assert_eq!(defaults.trace_max_events, crate::DEFAULT_TRACE_MAX_EVENTS);
         assert_eq!(defaults.trace_max_bytes, crate::DEFAULT_TRACE_MAX_BYTES);
+        assert_eq!(
+            defaults.decision_max_events,
+            crate::DEFAULT_DECISION_MAX_EVENTS
+        );
+        assert_eq!(
+            defaults.decision_max_bytes,
+            crate::DEFAULT_DECISION_MAX_BYTES
+        );
     }
 }

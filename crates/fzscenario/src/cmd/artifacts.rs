@@ -1336,6 +1336,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1371,6 +1373,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1405,6 +1409,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1449,6 +1455,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1494,6 +1502,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1548,6 +1558,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1588,6 +1600,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1650,6 +1664,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1686,6 +1702,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1724,6 +1742,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1767,6 +1787,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1812,6 +1834,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1858,6 +1882,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };
@@ -1918,6 +1944,8 @@ mod tests {
             profile_heap_in_use_budget: None,
             trace_max_events: crate::DEFAULT_TRACE_MAX_EVENTS,
             trace_max_bytes: crate::DEFAULT_TRACE_MAX_BYTES,
+            decision_max_events: crate::DEFAULT_DECISION_MAX_EVENTS,
+            decision_max_bytes: crate::DEFAULT_DECISION_MAX_BYTES,
             mem_fragmentation_seed: None,
             mem_pressure_wave: None,
         };

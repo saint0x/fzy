@@ -63,6 +63,7 @@ pub fn run_scenario(
         findings,
         memory,
         decisions,
+        decision_retention,
         events,
         event_retention,
         scenario_path,
@@ -117,6 +118,7 @@ pub fn run_scenario(
             replay_contract,
             report_summary.clone(),
         );
+        trace.decision_retention = decision_retention.clone();
         trace.retention = event_retention.clone();
         trace.memory = memory.as_ref().map(|m| m.to_trace());
         Some(trace)
@@ -186,6 +188,15 @@ pub fn replay_loaded_trace(
     trace: TraceFile,
     opt: &ReplayOptions,
 ) -> FozzyResult<RunResult> {
+    if !trace.decision_retention.complete_for(trace.decisions.len()) {
+        return Err(FozzyError::Trace(format!(
+            "trace is not replay-complete: retained_decisions={} recorded_decisions={} rejected_decisions={} rejected_bytes={}",
+            trace.decision_retention.retained_events,
+            trace.decisions.len(),
+            trace.decision_retention.rejected_events,
+            trace.decision_retention.rejected_bytes,
+        )));
+    }
     if trace.fuzz.is_some() && trace.scenario.is_none() {
         return crate::replay_fuzz_trace(config, &trace);
     }
@@ -239,6 +250,7 @@ pub fn replay_loaded_trace(
         findings: run_findings,
         memory,
         decisions,
+        decision_retention,
         events,
         event_retention,
         scenario_path: _,
@@ -319,6 +331,7 @@ pub fn replay_loaded_trace(
             replay_contract,
             summary.clone(),
         );
+        profile_trace.decision_retention = decision_retention.clone();
         profile_trace.retention = event_retention.clone();
         profile_trace.memory = memory.as_ref().map(|m| m.to_trace());
         Some(profile_trace)
@@ -547,6 +560,8 @@ fn shrink_trace_inner(
         replay_contract,
         summary.clone(),
     );
+    trace_out.decision_retention = best_run.decision_retention.clone();
+    trace_out.retention = best_run.event_retention.clone();
     trace_out.memory = best_run.memory.as_ref().map(|m| m.to_trace());
     trace_out.write_json(&out_path).map_err(|err| {
         FozzyError::Trace(format!(

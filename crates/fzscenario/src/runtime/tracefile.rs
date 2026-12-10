@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::{
-    CompatibilityInfo, Decision, ExploreTrace, FozzyError, FozzyResult, FuzzTrace, MemoryTrace,
-    RecordCollisionPolicy, RunMode, RunSummary, ScenarioV1Steps, TraceRetention, VersionInfo,
+    CompatibilityInfo, Decision, DecisionRetention, ExploreTrace, FozzyError, FozzyResult,
+    FuzzTrace, MemoryTrace, RecordCollisionPolicy, RunMode, RunSummary, ScenarioV1Steps,
+    TraceRetention, VersionInfo,
 };
 
 pub const CURRENT_TRACE_VERSION: u32 = 4;
@@ -47,6 +48,8 @@ pub struct TraceFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryTrace>,
     pub decisions: Vec<Decision>,
+    #[serde(default, skip_serializing_if = "DecisionRetention::is_empty")]
+    pub decision_retention: DecisionRetention,
     pub events: Vec<TraceEvent>,
     #[serde(default, skip_serializing_if = "TraceRetention::is_empty")]
     pub retention: TraceRetention,
@@ -185,6 +188,7 @@ impl TraceFile {
             explore: None,
             memory: None,
             decisions,
+            decision_retention: DecisionRetention::default(),
             events,
             retention: TraceRetention::default(),
             replay_contract,
@@ -229,6 +233,7 @@ impl TraceFile {
             explore: None,
             memory: None,
             decisions,
+            decision_retention: DecisionRetention::default(),
             events,
             retention: TraceRetention::default(),
             replay_contract,
@@ -268,6 +273,7 @@ impl TraceFile {
             explore: Some(explore),
             memory: None,
             decisions,
+            decision_retention: DecisionRetention::default(),
             events,
             retention: TraceRetention::default(),
             replay_contract,
@@ -335,6 +341,7 @@ fn write_trace_json<W: Write>(
         explore: trace.explore.as_ref(),
         memory: trace.memory.as_ref(),
         decisions: &trace.decisions,
+        decision_retention: &trace.decision_retention,
         events: &trace.events,
         retention: &trace.retention,
         replay_contract: &trace.replay_contract,
@@ -431,6 +438,8 @@ struct TraceWriteView<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory: Option<&'a MemoryTrace>,
     decisions: &'a [Decision],
+    #[serde(default, skip_serializing_if = "DecisionRetention::is_empty")]
+    decision_retention: &'a DecisionRetention,
     events: &'a [TraceEvent],
     #[serde(default, skip_serializing_if = "TraceRetention::is_empty")]
     retention: &'a TraceRetention,
@@ -694,6 +703,33 @@ fn trace_verify_checks(trace: &TraceFile, warnings: &mut Vec<String>) -> Vec<Tra
             "execution_order={} decisions={}",
             trace.replay_contract.execution_order.len(),
             trace.decisions.len()
+        ),
+    });
+
+    let decision_retention_ok = trace.decision_retention.complete_for(trace.decisions.len());
+    if !decision_retention_ok {
+        warnings.push(format!(
+            "replay-critical decision retention is incomplete or inconsistent: retained_events={} decisions={} retained_bytes={} rejected_events={} rejected_bytes={} max_events={} max_bytes={}",
+            trace.decision_retention.retained_events,
+            trace.decisions.len(),
+            trace.decision_retention.retained_bytes,
+            trace.decision_retention.rejected_events,
+            trace.decision_retention.rejected_bytes,
+            trace.decision_retention.max_events,
+            trace.decision_retention.max_bytes,
+        ));
+    }
+    checks.push(TraceVerifyCheck {
+        name: "decision_retention_complete".to_string(),
+        ok: decision_retention_ok,
+        detail: format!(
+            "retained_events={} retained_bytes={} rejected_events={} rejected_bytes={} max_events={} max_bytes={}",
+            trace.decision_retention.retained_events,
+            trace.decision_retention.retained_bytes,
+            trace.decision_retention.rejected_events,
+            trace.decision_retention.rejected_bytes,
+            trace.decision_retention.max_events,
+            trace.decision_retention.max_bytes,
         ),
     });
 
@@ -1458,6 +1494,14 @@ mod tests {
             dropped_events: 7,
             dropped_bytes: 512,
         };
+        trace.decision_retention = crate::DecisionRetention {
+            max_events: 32,
+            max_bytes: 4096,
+            retained_events: 1,
+            retained_bytes: 64,
+            rejected_events: 0,
+            rejected_bytes: 0,
+        };
         trace.write_json(&path).expect("write");
 
         let verify = verify_trace_file(&path).expect("verify");
@@ -1483,7 +1527,49 @@ mod tests {
                 .iter()
                 .any(|check| check.name == "retention_accounted" && check.ok)
         );
+        assert!(
+            verify
+                .checks
+                .iter()
+                .any(|check| { check.name == "decision_retention_complete" && check.ok })
+        );
         assert!(verify.warnings.is_empty(), "{:#?}", verify.warnings);
+    }
+
+    #[test]
+    fn verify_rejects_a_trace_with_incomplete_replay_decisions() {
+        let path = temp_file("incomplete-decisions.fozzy");
+        let mut trace = TraceFile::new(
+            RunMode::Run,
+            None,
+            None,
+            vec![Decision::RandU64 { value: 1 }],
+            Vec::new(),
+            sample_summary(None),
+        );
+        trace.decision_retention = crate::DecisionRetention {
+            max_events: 1,
+            max_bytes: 4096,
+            retained_events: 1,
+            retained_bytes: 32,
+            rejected_events: 1,
+            rejected_bytes: 32,
+        };
+        trace.write_json(&path).expect("write");
+
+        let verify = verify_trace_file(&path).expect("verify report");
+        assert!(
+            verify
+                .checks
+                .iter()
+                .any(|check| { check.name == "decision_retention_complete" && !check.ok })
+        );
+        assert!(
+            verify
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("decision retention"))
+        );
     }
 
     #[test]

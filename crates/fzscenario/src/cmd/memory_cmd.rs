@@ -404,6 +404,7 @@ mod tests {
                     graph: MemoryGraph::default(),
                 }),
                 decisions: Vec::new(),
+                decision_retention: crate::DecisionRetention::default(),
                 events: Vec::new(),
                 retention: crate::TraceRetention::default(),
                 replay_contract: crate::TraceReplayContract::default(),

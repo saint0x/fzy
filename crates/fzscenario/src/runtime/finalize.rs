@@ -91,6 +91,7 @@ pub(crate) fn build_single_scenario_trace(
         replay_contract,
         summary,
     );
+    trace.decision_retention = run.decision_retention.clone();
     trace.retention = run.event_retention.clone();
     trace.memory = run.memory.as_ref().map(|m| m.to_trace());
     trace
@@ -142,6 +143,7 @@ pub(crate) fn build_shrink_preview_trace(
         replay_contract,
         summary,
     );
+    out.decision_retention = run.decision_retention.clone();
     out.retention = run.event_retention.clone();
     out.memory = run.memory.as_ref().map(|m| m.to_trace());
     out

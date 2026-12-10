@@ -732,9 +732,13 @@ fn execute_scenario_target(config: &Config, path: &Path, input: &[u8]) -> FozzyR
         ScenarioFile::Suites(_) => ScenarioTarget::Suites,
     };
     let (status, findings) = match parsed {
-        ScenarioTarget::Steps(scenario) => {
-            crate::run_embedded_steps_for_fuzz(&scenario, path, seed, scenario_fuzz_memory())?
-        }
+        ScenarioTarget::Steps(scenario) => crate::run_embedded_steps_for_fuzz(
+            config,
+            &scenario,
+            path,
+            seed,
+            scenario_fuzz_memory(),
+        )?,
         ScenarioTarget::Distributed(scenario) => crate::execute_explore_for_fuzz(&scenario, seed)?,
         ScenarioTarget::Suites => {
             return Err(FozzyError::InvalidArgument(format!(
