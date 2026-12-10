@@ -15,6 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Once, OnceLock, RwLock};
 use std::time::{Instant, UNIX_EPOCH};
 
+use self::cache_retention::BoundedCompilerCache;
+pub use self::cache_retention::{
+    CompilerCacheLimits, CompilerCacheRetention, NamedCompilerCacheRetention,
+};
 use ast::AstVisitor;
 
 #[path = "pipeline/clif.rs"]
@@ -266,6 +270,7 @@ const NATIVE_AGG_FRAME_SWEEP: &str = "__fz_native_agg_frame_sweep";
 
 #[path = "pipeline/audit.rs"]
 mod audit;
+pub(crate) mod cache_retention;
 #[path = "pipeline/compile.rs"]
 mod compile;
 #[path = "pipeline/flow.rs"]
@@ -455,12 +460,75 @@ struct SharedLoweredProgram {
     fir: Arc<fir::FirModule>,
 }
 
-static PARSED_PROGRAM_CACHE: OnceLock<RwLock<HashMap<PathBuf, ParsedProgramCacheEntry>>> =
+static PARSED_PROGRAM_CACHE: OnceLock<
+    RwLock<BoundedCompilerCache<PathBuf, ParsedProgramCacheEntry>>,
+> = OnceLock::new();
+static LOWER_CACHE: OnceLock<RwLock<BoundedCompilerCache<String, LowerCacheEntry>>> =
     OnceLock::new();
-static LOWER_CACHE: OnceLock<RwLock<HashMap<String, LowerCacheEntry>>> = OnceLock::new();
-static DEPENDENCY_SOURCE_CACHE: OnceLock<RwLock<HashMap<PathBuf, DependencySourceCacheEntry>>> =
-    OnceLock::new();
+static DEPENDENCY_SOURCE_CACHE: OnceLock<
+    RwLock<BoundedCompilerCache<PathBuf, DependencySourceCacheEntry>>,
+> = OnceLock::new();
 static CODEGEN_POOL_INIT: Once = Once::new();
+
+fn parsed_program_cache() -> &'static RwLock<BoundedCompilerCache<PathBuf, ParsedProgramCacheEntry>>
+{
+    PARSED_PROGRAM_CACHE.get_or_init(|| {
+        RwLock::new(BoundedCompilerCache::new(
+            "parsed_program",
+            "FZ_PARSED_PROGRAM_CACHE",
+            CompilerCacheLimits {
+                max_entries: 32,
+                max_estimated_payload_bytes: 256 * 1024 * 1024,
+            },
+        ))
+    })
+}
+
+fn lower_cache() -> &'static RwLock<BoundedCompilerCache<String, LowerCacheEntry>> {
+    LOWER_CACHE.get_or_init(|| {
+        RwLock::new(BoundedCompilerCache::new(
+            "lowered_program",
+            "FZ_LOWER_CACHE",
+            CompilerCacheLimits {
+                max_entries: 32,
+                max_estimated_payload_bytes: 512 * 1024 * 1024,
+            },
+        ))
+    })
+}
+
+fn dependency_source_cache(
+) -> &'static RwLock<BoundedCompilerCache<PathBuf, DependencySourceCacheEntry>> {
+    DEPENDENCY_SOURCE_CACHE.get_or_init(|| {
+        RwLock::new(BoundedCompilerCache::new(
+            "dependency_source",
+            "FZ_DEPENDENCY_SOURCE_CACHE",
+            CompilerCacheLimits {
+                max_entries: 128,
+                max_estimated_payload_bytes: 64 * 1024 * 1024,
+            },
+        ))
+    })
+}
+
+pub fn pipeline_cache_retention() -> Vec<NamedCompilerCacheRetention> {
+    let mut snapshots = [
+        parsed_program_cache()
+            .read()
+            .ok()
+            .map(|cache| cache.snapshot()),
+        lower_cache().read().ok().map(|cache| cache.snapshot()),
+        dependency_source_cache()
+            .read()
+            .ok()
+            .map(|cache| cache.snapshot()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    snapshots.extend(linker_support::cache_retention());
+    snapshots
+}
 
 #[derive(Debug, Clone)]
 struct PgoConfig {

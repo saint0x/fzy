@@ -747,7 +747,7 @@ pub(super) fn dependency_source_state(canonical: &Path) -> Result<DependencySour
         )
     })?;
     let current_stamps = collect_file_stamps(canonical)?;
-    let cache = DEPENDENCY_SOURCE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = dependency_source_cache();
     if let Ok(guard) = cache.read() {
         if let Some(cached) = guard.get(canonical) {
             if cached.manifest_stamp == manifest_stamp && cached.source_stamps == current_stamps {
@@ -790,7 +790,22 @@ pub(super) fn dependency_source_state(canonical: &Path) -> Result<DependencySour
         source_stamps: current_stamps,
     };
     if let Ok(mut guard) = cache.write() {
-        guard.insert(canonical.to_path_buf(), entry.clone());
+        let estimated_payload_bytes = std::mem::size_of::<DependencySourceCacheEntry>()
+            .saturating_add(entry.manifest_stamp.path.as_os_str().len())
+            .saturating_add(entry.manifest_hash.len())
+            .saturating_add(entry.package_name.len())
+            .saturating_add(entry.package_version.len())
+            .saturating_add(entry.source_hash.len())
+            .saturating_add(entry.source_stamps.iter().fold(0usize, |total, stamp| {
+                total
+                    .saturating_add(std::mem::size_of::<ModuleStamp>())
+                    .saturating_add(stamp.path.as_os_str().len())
+            }));
+        let _ = guard.insert(
+            canonical.to_path_buf(),
+            entry.clone(),
+            estimated_payload_bytes,
+        );
     }
     Ok(entry)
 }

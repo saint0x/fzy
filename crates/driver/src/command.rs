@@ -38,6 +38,11 @@ use self::source::{
     discover_nested_project_roots, discover_project_roots, load_resolved_module_set,
     resolve_source, ResolvedModuleSource,
 };
+
+pub(crate) fn command_cache_retention(
+) -> Vec<crate::pipeline::cache_retention::NamedCompilerCacheRetention> {
+    source::cache_retention()
+}
 use self::trace_native::{
     ci_native_test_artifacts, convert_fozzy_trace_to_native, is_native_test_artifact_target,
     native_explore, render_trace_native_artifacts, replay_native_test_artifacts,

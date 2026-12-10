@@ -1,4 +1,31 @@
 use super::*;
+use std::sync::Mutex;
+
+type CompilerProbe = std::result::Result<Vec<&'static str>, String>;
+static COMPILER_PROBE_CACHE: OnceLock<
+    Mutex<BoundedCompilerCache<(String, std::ffi::OsString), CompilerProbe>>,
+> = OnceLock::new();
+
+fn compiler_probe_cache(
+) -> &'static Mutex<BoundedCompilerCache<(String, std::ffi::OsString), CompilerProbe>> {
+    COMPILER_PROBE_CACHE.get_or_init(|| {
+        Mutex::new(BoundedCompilerCache::new(
+            "compiler_probe",
+            "FZ_COMPILER_PROBE_CACHE",
+            CompilerCacheLimits {
+                max_entries: 64,
+                max_estimated_payload_bytes: 1024 * 1024,
+            },
+        ))
+    })
+}
+
+pub(super) fn cache_retention() -> Option<NamedCompilerCacheRetention> {
+    compiler_probe_cache()
+        .lock()
+        .ok()
+        .map(|cache| cache.snapshot())
+}
 
 pub(super) fn apply_profile_optimization_flags(
     cmd: &mut Command,
@@ -195,51 +222,63 @@ pub(super) fn unsafe_scope_policy(
 pub(super) fn configure_llvm_ir_compiler(cmd: &mut Command, tool: &str) -> Result<()> {
     use std::io::Write;
     use std::process::Stdio;
-    use std::sync::{Mutex, OnceLock};
-    type Probe = std::result::Result<Vec<&'static str>, String>;
-    static CACHE: OnceLock<Mutex<HashMap<(String, std::ffi::OsString), Probe>>> = OnceLock::new();
     let key = (
         tool.to_string(),
         std::env::var_os("PATH").unwrap_or_default(),
     );
-    let mut cache = CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    let mut cache = compiler_probe_cache()
         .lock()
         .map_err(|_| anyhow!("LLVM compiler probe cache is poisoned"))?;
-    let result = cache.entry(key).or_insert_with(|| {
+    let result = if let Some(cached) = cache.get(&key) {
+        cached.clone()
+    } else {
         let mut errors = Vec::new();
-        for flags in [vec![], vec!["-mllvm", "-opaque-pointers"]] {
-            let mut probe = Command::new(tool);
-            probe
-                .args(&flags)
-                .args(["-x", "ir", "-c", "-", "-o", "/dev/null"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
-            let mut child = match probe.spawn() {
-                Ok(child) => child,
-                Err(error) => return Err(format!("{tool} unavailable: {error}")),
-            };
-            let input = b"define i32 @fz_opaque_pointer_probe(ptr %p) { ret i32 0 }\n";
-            let written = child
-                .stdin
-                .take()
-                .expect("piped compiler stdin")
-                .write_all(input);
-            match child.wait_with_output() {
-                Ok(output) if output.status.success() && written.is_ok() => return Ok(flags),
-                Ok(output) => errors.push(String::from_utf8_lossy(&output.stderr).into_owned()),
-                Err(error) => errors.push(error.to_string()),
+        let probed = 'probe: {
+            for flags in [vec![], vec!["-mllvm", "-opaque-pointers"]] {
+                let mut probe = Command::new(tool);
+                probe
+                    .args(&flags)
+                    .args(["-x", "ir", "-c", "-", "-o", "/dev/null"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                let mut child = match probe.spawn() {
+                    Ok(child) => child,
+                    Err(error) => break 'probe Err(format!("{tool} unavailable: {error}")),
+                };
+                let input = b"define i32 @fz_opaque_pointer_probe(ptr %p) { ret i32 0 }\n";
+                let written = child
+                    .stdin
+                    .take()
+                    .expect("piped compiler stdin")
+                    .write_all(input);
+                match child.wait_with_output() {
+                    Ok(output) if output.status.success() && written.is_ok() => {
+                        break 'probe Ok(flags)
+                    }
+                    Ok(output) => errors.push(String::from_utf8_lossy(&output.stderr).into_owned()),
+                    Err(error) => errors.push(error.to_string()),
+                }
             }
-        }
-        Err(format!(
-            "{tool} cannot compile opaque-pointer LLVM IR: {}",
-            errors.join("\n")
-        ))
-    });
+            Err(format!(
+                "{tool} cannot compile opaque-pointer LLVM IR: {}",
+                errors.join("\n")
+            ))
+        };
+        let estimated_payload_bytes =
+            key.0
+                .len()
+                .saturating_add(key.1.len())
+                .saturating_add(match &probed {
+                    Ok(flags) => flags.iter().map(|flag| flag.len()).sum(),
+                    Err(error) => error.len(),
+                });
+        let _ = cache.insert(key, probed.clone(), estimated_payload_bytes);
+        probed
+    };
     match result {
         Ok(flags) => {
-            cmd.args(flags);
+            cmd.args(&flags);
             Ok(())
         }
         Err(error) => Err(anyhow!(error.clone())),

@@ -131,7 +131,7 @@ pub(crate) fn module_stamp(path: &Path) -> Option<ModuleStamp> {
 }
 
 pub(crate) fn cached_parsed_program(canonical: &Path) -> Option<Arc<ParsedProgram>> {
-    let cache = PARSED_PROGRAM_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = parsed_program_cache();
     let entry = {
         let guard = cache.read().ok()?;
         guard.get(canonical).cloned()?
@@ -154,11 +154,20 @@ pub(crate) fn store_parsed_program_cache(canonical: &Path, parsed: Arc<ParsedPro
         .iter()
         .filter_map(|path| module_stamp(path))
         .collect::<Vec<_>>();
-    let cache = PARSED_PROGRAM_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let estimated_payload_bytes =
+        parsed
+            .input_bytes
+            .saturating_add(stamps.iter().fold(0usize, |total, stamp| {
+                total
+                    .saturating_add(std::mem::size_of::<ModuleStamp>())
+                    .saturating_add(stamp.path.as_os_str().len())
+            }));
+    let cache = parsed_program_cache();
     if let Ok(mut guard) = cache.write() {
-        guard.insert(
+        let _ = guard.insert(
             canonical.to_path_buf(),
             ParsedProgramCacheEntry { parsed, stamps },
+            estimated_payload_bytes,
         );
     }
 }

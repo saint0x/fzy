@@ -270,6 +270,39 @@ fn native_runtime_import_table_is_boundary_only_and_unique() {
 }
 
 #[test]
+fn compiler_cache_retention_surface_reports_every_long_lived_cache() {
+    let snapshots = crate::compiler_cache_retention();
+    let names = snapshots
+        .iter()
+        .map(|snapshot| snapshot.name)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "compiler_probe",
+            "dependency_source",
+            "lowered_program",
+            "manifest",
+            "module_set",
+            "parsed_program",
+        ])
+    );
+    for snapshot in snapshots {
+        assert!(snapshot.limits.max_entries > 0, "{}", snapshot.name);
+        assert!(
+            snapshot.limits.max_estimated_payload_bytes > 0,
+            "{}",
+            snapshot.name
+        );
+        assert!(snapshot.retention.retained_entries <= snapshot.limits.max_entries);
+        assert!(
+            snapshot.retention.retained_estimated_payload_bytes
+                <= snapshot.limits.max_estimated_payload_bytes
+        );
+    }
+}
+
+#[test]
 fn native_runtime_documented_contract_surface_matches_shim_symbols() {
     let shim = render_native_runtime_shim(&[], &[], &[], &[]);
     for (callee, expected_arg_ownership, expected_linearity, expected_snippet) in [

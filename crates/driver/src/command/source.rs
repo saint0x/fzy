@@ -1,6 +1,9 @@
 use super::*;
-use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
+
+use crate::pipeline::cache_retention::{
+    BoundedCompilerCache, CompilerCacheLimits, NamedCompilerCacheRetention,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
@@ -21,8 +24,46 @@ struct ModuleSetCacheEntry {
     module_set: ResolvedModuleSet,
 }
 
-static MANIFEST_CACHE: OnceLock<RwLock<HashMap<PathBuf, ManifestCacheEntry>>> = OnceLock::new();
-static MODULE_SET_CACHE: OnceLock<RwLock<HashMap<PathBuf, ModuleSetCacheEntry>>> = OnceLock::new();
+static MANIFEST_CACHE: OnceLock<RwLock<BoundedCompilerCache<PathBuf, ManifestCacheEntry>>> =
+    OnceLock::new();
+static MODULE_SET_CACHE: OnceLock<RwLock<BoundedCompilerCache<PathBuf, ModuleSetCacheEntry>>> =
+    OnceLock::new();
+
+fn manifest_cache() -> &'static RwLock<BoundedCompilerCache<PathBuf, ManifestCacheEntry>> {
+    MANIFEST_CACHE.get_or_init(|| {
+        RwLock::new(BoundedCompilerCache::new(
+            "manifest",
+            "FZ_MANIFEST_CACHE",
+            CompilerCacheLimits {
+                max_entries: 128,
+                max_estimated_payload_bytes: 16 * 1024 * 1024,
+            },
+        ))
+    })
+}
+
+fn module_set_cache() -> &'static RwLock<BoundedCompilerCache<PathBuf, ModuleSetCacheEntry>> {
+    MODULE_SET_CACHE.get_or_init(|| {
+        RwLock::new(BoundedCompilerCache::new(
+            "module_set",
+            "FZ_MODULE_SET_CACHE",
+            CompilerCacheLimits {
+                max_entries: 32,
+                max_estimated_payload_bytes: 256 * 1024 * 1024,
+            },
+        ))
+    })
+}
+
+pub(super) fn cache_retention() -> Vec<NamedCompilerCacheRetention> {
+    [
+        manifest_cache().read().ok().map(|cache| cache.snapshot()),
+        module_set_cache().read().ok().map(|cache| cache.snapshot()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedSource {
@@ -129,7 +170,7 @@ fn load_cached_project_manifest(path: &Path) -> Result<manifest::Manifest> {
     let manifest_path = path.join("fozzy.toml");
     let stamp = file_stamp(&manifest_path)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
-    let cache = MANIFEST_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = manifest_cache();
     if let Ok(guard) = cache.read() {
         if let Some(entry) = guard.get(&manifest_path) {
             if entry.stamp == stamp {
@@ -151,12 +192,16 @@ fn load_cached_project_manifest(path: &Path) -> Result<manifest::Manifest> {
         .validate()
         .map_err(|error| anyhow!("invalid fozzy.toml: {error}"))?;
     if let Ok(mut guard) = cache.write() {
-        guard.insert(
+        let estimated_payload_bytes = std::mem::size_of::<ManifestCacheEntry>()
+            .saturating_add(manifest_path.as_os_str().len())
+            .saturating_add(manifest_text.len());
+        let _ = guard.insert(
             manifest_path,
             ManifestCacheEntry {
                 stamp,
                 manifest: manifest.clone(),
             },
+            estimated_payload_bytes,
         );
     }
     Ok(manifest)
@@ -374,7 +419,7 @@ fn collect_all_fzy_files(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn cached_module_set(cache_key: &Path) -> Result<Option<ResolvedModuleSet>> {
-    let cache = MODULE_SET_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = module_set_cache();
     let guard = match cache.read() {
         Ok(guard) => guard,
         Err(_) => return Ok(None),
@@ -396,15 +441,31 @@ fn store_module_set_cache(
 ) -> Result<()> {
     let root = module_set.resolved.project_root.clone();
     let stamps = collect_stamps_for_paths(module_paths)?;
-    let cache = MODULE_SET_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = module_set_cache();
     if let Ok(mut guard) = cache.write() {
-        guard.insert(
+        let estimated_payload_bytes = std::mem::size_of::<ModuleSetCacheEntry>()
+            .saturating_add(cache_key.as_os_str().len())
+            .saturating_add(root.as_os_str().len())
+            .saturating_add(stamps.iter().fold(0usize, |total, (path, _)| {
+                total
+                    .saturating_add(std::mem::size_of::<FileStamp>())
+                    .saturating_add(path.as_os_str().len())
+            }))
+            .saturating_add(module_set.modules.iter().fold(0usize, |total, module| {
+                total
+                    .saturating_add(std::mem::size_of::<ResolvedModuleSource>())
+                    .saturating_add(module.path.as_os_str().len())
+                    .saturating_add(module.module_name.len())
+                    .saturating_add(module.source.len())
+            }));
+        let _ = guard.insert(
             cache_key.to_path_buf(),
             ModuleSetCacheEntry {
                 root,
                 stamps,
                 module_set: module_set.clone(),
             },
+            estimated_payload_bytes,
         );
     }
     Ok(())

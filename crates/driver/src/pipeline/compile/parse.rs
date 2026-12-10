@@ -79,7 +79,7 @@ pub(crate) fn lower_fir_cached_shared_telemetry(
     parsed: &ParsedProgram,
 ) -> (SharedLoweredProgram, bool) {
     let module_hash = parsed.module_fingerprint.clone();
-    let cache = LOWER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = lower_cache();
     if let Ok(guard) = cache.read() {
         if let Some(cached) = guard.get(&module_hash) {
             return (
@@ -94,12 +94,17 @@ pub(crate) fn lower_fir_cached_shared_telemetry(
     let typed = Arc::new(hir::lower(&parsed.module));
     let fir_module = Arc::new(fir::build_owned((*typed).clone()));
     if let Ok(mut guard) = cache.write() {
-        guard.insert(
+        let estimated_payload_bytes = parsed.input_bytes.saturating_mul(8).max(
+            std::mem::size_of::<hir::TypedModule>()
+                .saturating_add(std::mem::size_of::<fir::FirModule>()),
+        );
+        let _ = guard.insert(
             module_hash,
             LowerCacheEntry {
                 typed: Arc::clone(&typed),
                 fir: Arc::clone(&fir_module),
             },
+            estimated_payload_bytes,
         );
     }
     (
