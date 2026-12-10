@@ -1,6 +1,6 @@
 pub mod service;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -224,6 +224,37 @@ pub struct ExecutorConfig {
     pub task_timeout: Option<Duration>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutorTraceLimits {
+    pub max_events: usize,
+    pub max_payload_bytes: usize,
+}
+
+impl Default for ExecutorTraceLimits {
+    fn default() -> Self {
+        Self {
+            max_events: 65_536,
+            max_payload_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExecutorTraceRetention {
+    pub retained_events: usize,
+    pub retained_payload_bytes: usize,
+    pub evicted_events: u64,
+    pub evicted_payload_bytes: u64,
+    pub rejected_events: u64,
+    pub rejected_payload_bytes: u64,
+}
+
+impl ExecutorTraceRetention {
+    pub fn loss_observed(&self) -> bool {
+        self.evicted_events != 0 || self.rejected_events != 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnError {
     QueueSaturated { capacity: usize, queue_depth: usize },
@@ -234,7 +265,10 @@ pub struct DeterministicExecutor {
     next_task_id: TaskId,
     queue: RunQueue,
     tasks: HashMap<TaskId, TaskEntry>,
-    trace: Vec<TaskEvent>,
+    trace: VecDeque<TaskEvent>,
+    trace_payload_bytes: usize,
+    trace_limits: ExecutorTraceLimits,
+    trace_retention: ExecutorTraceRetention,
     coverage_flip: bool,
     trace_mode: TraceMode,
     config: ExecutorConfig,
@@ -371,8 +405,22 @@ impl DeterministicExecutor {
     pub fn new_with_trace_mode(trace_mode: TraceMode) -> Self {
         Self {
             trace_mode,
+            trace_limits: ExecutorTraceLimits::default(),
             ..Self::default()
         }
+    }
+
+    pub fn new_with_trace_limits(trace_mode: TraceMode, limits: ExecutorTraceLimits) -> Self {
+        Self {
+            trace_mode,
+            trace_limits: limits,
+            ..Self::default()
+        }
+    }
+
+    pub fn set_trace_limits(&mut self, limits: ExecutorTraceLimits) {
+        self.trace_limits = limits;
+        self.enforce_trace_limits();
     }
 
     pub fn spawn(&mut self, task: Task) -> TaskId {
@@ -738,8 +786,20 @@ impl DeterministicExecutor {
         replayed
     }
 
-    pub fn trace(&self) -> &[TaskEvent] {
+    pub fn trace(&self) -> &VecDeque<TaskEvent> {
         &self.trace
+    }
+
+    pub fn trace_limits(&self) -> ExecutorTraceLimits {
+        self.trace_limits
+    }
+
+    pub fn trace_retention(&self) -> ExecutorTraceRetention {
+        ExecutorTraceRetention {
+            retained_events: self.trace.len(),
+            retained_payload_bytes: self.trace_payload_bytes,
+            ..self.trace_retention
+        }
     }
 
     pub fn state(&self, task_id: TaskId) -> Option<TaskState> {
@@ -747,15 +807,93 @@ impl DeterministicExecutor {
     }
 
     fn record_event(&mut self, event: TaskEvent) {
-        match self.trace_mode {
-            TraceMode::Off => {}
-            TraceMode::ReplayCritical => {
-                if matches!(event, TaskEvent::Panicked { .. }) {
-                    self.trace.push(event);
-                }
-            }
-            TraceMode::Full => self.trace.push(event),
+        let should_record = match self.trace_mode {
+            TraceMode::Off => false,
+            TraceMode::ReplayCritical => matches!(event, TaskEvent::Panicked { .. }),
+            TraceMode::Full => true,
+        };
+        if !should_record {
+            return;
         }
+
+        let payload_bytes = event.retained_payload_bytes();
+        if self.trace_limits.max_events == 0 || payload_bytes > self.trace_limits.max_payload_bytes
+        {
+            self.trace_retention.rejected_events =
+                self.trace_retention.rejected_events.saturating_add(1);
+            self.trace_retention.rejected_payload_bytes = self
+                .trace_retention
+                .rejected_payload_bytes
+                .saturating_add(payload_bytes as u64);
+            return;
+        }
+
+        while self.trace.len() >= self.trace_limits.max_events
+            || self.trace_payload_bytes.saturating_add(payload_bytes)
+                > self.trace_limits.max_payload_bytes
+        {
+            let Some(evicted) = self.trace.pop_front() else {
+                break;
+            };
+            let evicted_bytes = evicted.retained_payload_bytes();
+            self.trace_payload_bytes = self.trace_payload_bytes.saturating_sub(evicted_bytes);
+            self.trace_retention.evicted_events =
+                self.trace_retention.evicted_events.saturating_add(1);
+            self.trace_retention.evicted_payload_bytes = self
+                .trace_retention
+                .evicted_payload_bytes
+                .saturating_add(evicted_bytes as u64);
+        }
+
+        self.trace_payload_bytes = self.trace_payload_bytes.saturating_add(payload_bytes);
+        self.trace.push_back(event);
+    }
+
+    fn enforce_trace_limits(&mut self) {
+        while self.trace.len() > self.trace_limits.max_events
+            || self.trace_payload_bytes > self.trace_limits.max_payload_bytes
+        {
+            let Some(evicted) = self.trace.pop_front() else {
+                self.trace_payload_bytes = 0;
+                break;
+            };
+            let evicted_bytes = evicted.retained_payload_bytes();
+            self.trace_payload_bytes = self.trace_payload_bytes.saturating_sub(evicted_bytes);
+            self.trace_retention.evicted_events =
+                self.trace_retention.evicted_events.saturating_add(1);
+            self.trace_retention.evicted_payload_bytes = self
+                .trace_retention
+                .evicted_payload_bytes
+                .saturating_add(evicted_bytes as u64);
+        }
+    }
+}
+
+impl TaskEvent {
+    fn retained_payload_bytes(&self) -> usize {
+        let dynamic = match self {
+            Self::Panicked { message, .. } => message.len(),
+            Self::JoinCycle { path } => path.len().saturating_mul(std::mem::size_of::<TaskId>()),
+            Self::Yielded { reason, .. } => reason.len(),
+            Self::IoWait { key, .. } | Self::IoReady { key, .. } => key.len(),
+            Self::ChannelSend { channel, .. } | Self::ChannelRecv { channel, .. } => channel.len(),
+            Self::MemoryPressure { level, .. } => level.len(),
+            Self::ResourceLeak {
+                subsystem,
+                resource,
+                ..
+            } => subsystem.len().saturating_add(resource.len()),
+            Self::Spawned { .. }
+            | Self::Started { .. }
+            | Self::Completed { .. }
+            | Self::PanicRootCause { .. }
+            | Self::TimedOut { .. }
+            | Self::Cancelled { .. }
+            | Self::Backpressure { .. }
+            | Self::JoinWait { .. }
+            | Self::Detached { .. } => 0,
+        };
+        std::mem::size_of::<Self>().saturating_add(dynamic)
     }
 }
 
@@ -823,7 +961,8 @@ mod tests {
 
     use super::{
         plan_async_checkpoints, CancellationToken, DeterministicExecutor, ExecutorConfig,
-        JoinOutcome, PanicReport, RuntimeConfig, Scheduler, TaskEvent, TaskLocalStore, TaskState,
+        ExecutorTraceLimits, JoinOutcome, PanicReport, RuntimeConfig, Scheduler, TaskEvent,
+        TaskLocalStore, TaskState, TraceMode,
     };
 
     #[test]
@@ -997,5 +1136,64 @@ mod tests {
             event,
             TaskEvent::ResourceLeak { task_id: id, subsystem, .. } if *id == task_id && subsystem == "process"
         )));
+    }
+
+    #[test]
+    fn executor_trace_retention_is_bounded_and_accounted() {
+        let mut executor = DeterministicExecutor::new_with_trace_limits(
+            TraceMode::Full,
+            ExecutorTraceLimits {
+                max_events: 3,
+                max_payload_bytes: 1024,
+            },
+        );
+        for idx in 0..10 {
+            executor.record_channel_send(idx, format!("channel-{idx}"), b"payload");
+        }
+
+        let retention = executor.trace_retention();
+        assert_eq!(retention.retained_events, 3);
+        assert_eq!(retention.evicted_events, 7);
+        assert_eq!(retention.rejected_events, 0);
+        assert!(retention.loss_observed());
+        assert!(retention.retained_payload_bytes <= 1024);
+        assert!(matches!(
+            executor.trace().front(),
+            Some(TaskEvent::ChannelSend { task_id: 7, .. })
+        ));
+    }
+
+    #[test]
+    fn executor_trace_rejects_single_oversized_event() {
+        let mut executor = DeterministicExecutor::new_with_trace_limits(
+            TraceMode::Full,
+            ExecutorTraceLimits {
+                max_events: 8,
+                max_payload_bytes: 64,
+            },
+        );
+        executor.record_channel_send(1, "x".repeat(1024), b"payload");
+
+        let retention = executor.trace_retention();
+        assert!(executor.trace().is_empty());
+        assert_eq!(retention.rejected_events, 1);
+        assert!(retention.rejected_payload_bytes > 1024);
+    }
+
+    #[test]
+    fn tightening_executor_trace_limits_evicts_oldest_events() {
+        let mut executor = DeterministicExecutor::new();
+        for idx in 0..64 {
+            executor.record_channel_recv(idx, "events", b"payload");
+        }
+        executor.set_trace_limits(ExecutorTraceLimits {
+            max_events: 4,
+            max_payload_bytes: 1024,
+        });
+
+        let retention = executor.trace_retention();
+        assert_eq!(retention.retained_events, 4);
+        assert_eq!(retention.evicted_events, 60);
+        assert!(retention.retained_payload_bytes <= 1024);
     }
 }

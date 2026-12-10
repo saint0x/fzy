@@ -14,7 +14,10 @@ Scope decisions already made:
 - [ ] Bound telemetry, trace, intern, and diagnostic retention so long-running processes cannot grow outside the managed-memory contract.
   - [x] Bound scenario, fuzz, and distributed-exploration diagnostic event traces by configurable event-count and serialized-byte budgets; retain a deterministic tail and record machine-readable loss accounting in trace files and findings.
   - [x] Bound replay-critical scenario and distributed-exploration decision logs with configurable fail-closed count/byte budgets; incomplete traces are marked, rejected by strict verification, and refused by replay rather than silently truncated.
-  - [ ] Bound compiler/runtime intern tables, executor task traces, observability cardinality and payload bytes, and accumulated diagnostics; expose explicit saturation/loss accounting and soak-test every long-lived path.
+  - [x] Bound deterministic-executor task traces by configurable event-count and retained-payload budgets; retain a deterministic tail and expose explicit eviction/rejection accounting with saturation soak coverage.
+  - [ ] Bound observability cardinality and retained payload bytes with explicit saturation/loss accounting and soak coverage for logs, metrics, spans, and baggage.
+  - [ ] Bound compiler/runtime intern tables with explicit saturation/loss accounting and long-lived unique-value soak coverage.
+  - [ ] Bound accumulated diagnostics with explicit saturation/loss accounting and long-lived failure-path soak coverage.
 - [ ] Define and enforce memory contracts for capability providers, worker/thread stacks, foreign calls, GPU allocations, static storage, and other resources outside the managed heap. Reports must distinguish each resource class and must never imply that managed-heap limits equal RSS limits.
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
 - [ ] Finish the manual-memory surface end to end: allocation families, alignment, zeroing, resizing, ownership transfer, free, null/failure behavior, provenance, double-free/use-after-free prevention, freeze interaction, unsafe boundaries, diagnostics, and both-backend ABI parity.
