@@ -39,7 +39,7 @@ pub enum RedactionPolicy {
 
 #[derive(Debug, Clone)]
 pub enum LoggerSink {
-    Memory(Arc<Mutex<VecDeque<LogEntry>>>),
+    Memory(Arc<Mutex<MemoryLogBuffer>>),
     File(Arc<PersistentFileSink>),
     UdpJson(Arc<PersistentUdpSink>),
     StdoutJson,
@@ -53,8 +53,126 @@ pub struct Logger {
 }
 
 const DEFAULT_MEMORY_LOG_LIMIT: usize = 512;
+const DEFAULT_MEMORY_LOG_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_METRIC_HISTORY_LIMIT: usize = 512;
+const DEFAULT_METRIC_SERIES_LIMIT: usize = 4096;
+const DEFAULT_METRIC_NAME_BYTES: usize = 1024;
+const DEFAULT_METRIC_TOTAL_NAME_BYTES: usize = 1024 * 1024;
+const DEFAULT_METRIC_TOTAL_POINTS: usize = 65_536;
 const DEFAULT_TRACER_SPAN_LIMIT: usize = 1024;
+const DEFAULT_TRACER_SPAN_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_TRACER_BAGGAGE_LIMIT: usize = 64;
+const DEFAULT_TRACER_BAGGAGE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionLimits {
+    pub max_items: usize,
+    pub max_payload_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionStats {
+    pub retained_items: usize,
+    pub retained_payload_bytes: usize,
+    pub evicted_items: u64,
+    pub evicted_payload_bytes: u64,
+    pub rejected_items: u64,
+    pub rejected_payload_bytes: u64,
+}
+
+impl RetentionStats {
+    pub fn loss_observed(&self) -> bool {
+        self.evicted_items != 0 || self.rejected_items != 0
+    }
+}
+
+#[derive(Debug)]
+pub struct MemoryLogBuffer {
+    entries: VecDeque<LogEntry>,
+    limits: RetentionLimits,
+    retained_payload_bytes: usize,
+    stats: RetentionStats,
+}
+
+impl MemoryLogBuffer {
+    pub fn new(limits: RetentionLimits) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            limits,
+            retained_payload_bytes: 0,
+            stats: RetentionStats::default(),
+        }
+    }
+
+    pub fn entries(&self) -> &VecDeque<LogEntry> {
+        &self.entries
+    }
+
+    pub fn limits(&self) -> RetentionLimits {
+        self.limits
+    }
+
+    pub fn retention(&self) -> RetentionStats {
+        RetentionStats {
+            retained_items: self.entries.len(),
+            retained_payload_bytes: self.retained_payload_bytes,
+            ..self.stats
+        }
+    }
+
+    fn retain(&mut self, entry: LogEntry) {
+        let payload_bytes = entry.retained_payload_bytes();
+        if self.limits.max_items == 0 || payload_bytes > self.limits.max_payload_bytes {
+            self.stats.rejected_items = self.stats.rejected_items.saturating_add(1);
+            self.stats.rejected_payload_bytes = self
+                .stats
+                .rejected_payload_bytes
+                .saturating_add(payload_bytes as u64);
+            return;
+        }
+        while self.entries.len() >= self.limits.max_items
+            || self.retained_payload_bytes.saturating_add(payload_bytes)
+                > self.limits.max_payload_bytes
+        {
+            let Some(evicted) = self.entries.pop_front() else {
+                break;
+            };
+            let evicted_bytes = evicted.retained_payload_bytes();
+            self.retained_payload_bytes = self.retained_payload_bytes.saturating_sub(evicted_bytes);
+            self.stats.evicted_items = self.stats.evicted_items.saturating_add(1);
+            self.stats.evicted_payload_bytes = self
+                .stats
+                .evicted_payload_bytes
+                .saturating_add(evicted_bytes as u64);
+        }
+        self.retained_payload_bytes = self.retained_payload_bytes.saturating_add(payload_bytes);
+        self.entries.push_back(entry);
+    }
+}
+
+impl Default for MemoryLogBuffer {
+    fn default() -> Self {
+        Self::new(RetentionLimits {
+            max_items: DEFAULT_MEMORY_LOG_LIMIT,
+            max_payload_bytes: DEFAULT_MEMORY_LOG_BYTES,
+        })
+    }
+}
+
+impl LogEntry {
+    fn retained_payload_bytes(&self) -> usize {
+        let fields = self.fields.iter().fold(0usize, |total, field| {
+            total
+                .saturating_add(std::mem::size_of::<LogField>())
+                .saturating_add(field.key.len())
+                .saturating_add(field.value.len())
+        });
+        std::mem::size_of::<Self>()
+            .saturating_add(self.message.len())
+            .saturating_add(self.request_id.as_ref().map_or(0, String::len))
+            .saturating_add(fields)
+    }
+}
 
 #[derive(Debug)]
 pub struct PersistentFileSink {
@@ -126,8 +244,12 @@ impl Default for Logger {
 }
 
 impl Logger {
-    pub fn memory_sink() -> Arc<Mutex<VecDeque<LogEntry>>> {
-        Arc::new(Mutex::new(VecDeque::new()))
+    pub fn memory_sink() -> Arc<Mutex<MemoryLogBuffer>> {
+        Arc::new(Mutex::new(MemoryLogBuffer::default()))
+    }
+
+    pub fn memory_sink_with_limits(limits: RetentionLimits) -> Arc<Mutex<MemoryLogBuffer>> {
+        Arc::new(Mutex::new(MemoryLogBuffer::new(limits)))
     }
 
     pub fn with_sinks(sinks: Vec<LoggerSink>) -> Self {
@@ -178,7 +300,7 @@ impl Logger {
             if let LoggerSink::Memory(values) = sink {
                 return values
                     .lock()
-                    .map(|v| v.iter().cloned().collect())
+                    .map(|v| v.entries.iter().cloned().collect())
                     .unwrap_or_default();
             }
         }
@@ -191,8 +313,7 @@ impl Logger {
             match sink {
                 LoggerSink::Memory(values) => {
                     if let Ok(mut values) = values.lock() {
-                        values.push_back(entry.clone());
-                        trim_retained_tail(&mut values, DEFAULT_MEMORY_LOG_LIMIT);
+                        values.retain(entry.clone());
                     }
                 }
                 LoggerSink::File(sink) => {
@@ -223,6 +344,10 @@ impl LoggerSink {
         Self::Memory(Logger::memory_sink())
     }
 
+    pub fn memory_with_limits(limits: RetentionLimits) -> Self {
+        Self::Memory(Logger::memory_sink_with_limits(limits))
+    }
+
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self::File(Arc::new(PersistentFileSink::new(path)))
     }
@@ -243,6 +368,48 @@ pub struct Metrics {
     counters: BTreeMap<String, CounterMetric>,
     gauges: BTreeMap<String, GaugeMetric>,
     histograms: BTreeMap<String, HistogramMetric>,
+    limits: MetricRetentionLimits,
+    retention: MetricRetentionStats,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetricRetentionLimits {
+    pub max_series: usize,
+    pub max_name_bytes: usize,
+    pub max_total_name_bytes: usize,
+    pub max_histogram_points_per_series: usize,
+    pub max_histogram_points_total: usize,
+}
+
+impl Default for MetricRetentionLimits {
+    fn default() -> Self {
+        Self {
+            max_series: DEFAULT_METRIC_SERIES_LIMIT,
+            max_name_bytes: DEFAULT_METRIC_NAME_BYTES,
+            max_total_name_bytes: DEFAULT_METRIC_TOTAL_NAME_BYTES,
+            max_histogram_points_per_series: DEFAULT_METRIC_HISTORY_LIMIT,
+            max_histogram_points_total: DEFAULT_METRIC_TOTAL_POINTS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MetricRetentionStats {
+    pub retained_series: usize,
+    pub retained_name_bytes: usize,
+    pub retained_histogram_points: usize,
+    pub rejected_series: u64,
+    pub rejected_name_bytes: u64,
+    pub evicted_histogram_points: u64,
+    pub rejected_histogram_points: u64,
+}
+
+impl MetricRetentionStats {
+    pub fn loss_observed(&self) -> bool {
+        self.rejected_series != 0
+            || self.evicted_histogram_points != 0
+            || self.rejected_histogram_points != 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -263,14 +430,23 @@ struct HistogramMetric {
 
 impl Metrics {
     pub fn new() -> Self {
+        Self::with_retention_limits(MetricRetentionLimits::default())
+    }
+
+    pub fn with_retention_limits(limits: MetricRetentionLimits) -> Self {
         Self {
             counters: BTreeMap::new(),
             gauges: BTreeMap::new(),
             histograms: BTreeMap::new(),
+            limits,
+            retention: MetricRetentionStats::default(),
         }
     }
 
     pub fn inc_counter(&mut self, name: &str, by: u64) {
+        if !self.counters.contains_key(name) && !self.admit_series(name) {
+            return;
+        }
         let metric = self
             .counters
             .entry(name.to_string())
@@ -283,6 +459,9 @@ impl Metrics {
     }
 
     pub fn set_gauge(&mut self, name: &str, value: i64) {
+        if !self.gauges.contains_key(name) && !self.admit_series(name) {
+            return;
+        }
         self.gauges.insert(
             name.to_string(),
             GaugeMetric {
@@ -295,13 +474,40 @@ impl Metrics {
     }
 
     pub fn observe_histogram(&mut self, name: &str, value: u64) {
-        record_metric_point(
-            &mut self.histograms.entry(name.to_string()).or_default().points,
-            MetricPoint {
-                timestamp_ms: now_ms(),
-                value: value as i64,
-            },
-        );
+        if !self.histograms.contains_key(name) && !self.admit_series(name) {
+            return;
+        }
+        let points = &mut self.histograms.entry(name.to_string()).or_default().points;
+        if self.limits.max_histogram_points_per_series == 0
+            || (self.retention.retained_histogram_points >= self.limits.max_histogram_points_total
+                && points.len() < self.limits.max_histogram_points_per_series)
+        {
+            self.retention.rejected_histogram_points =
+                self.retention.rejected_histogram_points.saturating_add(1);
+            return;
+        }
+        if points.len() >= self.limits.max_histogram_points_per_series {
+            let removed = points.pop_front().is_some() as usize;
+            self.retention.retained_histogram_points = self
+                .retention
+                .retained_histogram_points
+                .saturating_sub(removed);
+            self.retention.evicted_histogram_points = self
+                .retention
+                .evicted_histogram_points
+                .saturating_add(removed as u64);
+        }
+        if self.retention.retained_histogram_points >= self.limits.max_histogram_points_total {
+            self.retention.rejected_histogram_points =
+                self.retention.rejected_histogram_points.saturating_add(1);
+            return;
+        }
+        points.push_back(MetricPoint {
+            timestamp_ms: now_ms(),
+            value: value as i64,
+        });
+        self.retention.retained_histogram_points =
+            self.retention.retained_histogram_points.saturating_add(1);
     }
 
     pub fn counter(&self, name: &str) -> u64 {
@@ -360,6 +566,39 @@ impl Metrics {
     pub fn p99(&self, name: &str) -> Option<u64> {
         self.percentile(name, 99.0)
     }
+
+    pub fn retention_limits(&self) -> MetricRetentionLimits {
+        self.limits
+    }
+
+    pub fn retention(&self) -> MetricRetentionStats {
+        self.retention
+    }
+
+    fn admit_series(&mut self, name: &str) -> bool {
+        let name_bytes = name.len();
+        if name_bytes > self.limits.max_name_bytes
+            || self.retention.retained_series >= self.limits.max_series
+            || self
+                .retention
+                .retained_name_bytes
+                .saturating_add(name_bytes)
+                > self.limits.max_total_name_bytes
+        {
+            self.retention.rejected_series = self.retention.rejected_series.saturating_add(1);
+            self.retention.rejected_name_bytes = self
+                .retention
+                .rejected_name_bytes
+                .saturating_add(name_bytes as u64);
+            return false;
+        }
+        self.retention.retained_series = self.retention.retained_series.saturating_add(1);
+        self.retention.retained_name_bytes = self
+            .retention
+            .retained_name_bytes
+            .saturating_add(name_bytes);
+        true
+    }
 }
 
 impl Default for Metrics {
@@ -384,18 +623,61 @@ pub struct Span {
 pub struct Tracer {
     next_span: u64,
     spans: VecDeque<Span>,
+    limits: TracerRetentionLimits,
+    retained_payload_bytes: usize,
+    retention: TracerRetentionStats,
 }
 
-impl Default for Tracer {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TracerRetentionLimits {
+    pub spans: RetentionLimits,
+    pub max_baggage_items_per_span: usize,
+    pub max_baggage_payload_bytes_per_span: usize,
+}
+
+impl Default for TracerRetentionLimits {
     fn default() -> Self {
         Self {
-            next_span: 1,
-            spans: VecDeque::new(),
+            spans: RetentionLimits {
+                max_items: DEFAULT_TRACER_SPAN_LIMIT,
+                max_payload_bytes: DEFAULT_TRACER_SPAN_BYTES,
+            },
+            max_baggage_items_per_span: DEFAULT_TRACER_BAGGAGE_LIMIT,
+            max_baggage_payload_bytes_per_span: DEFAULT_TRACER_BAGGAGE_BYTES,
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TracerRetentionStats {
+    pub spans: RetentionStats,
+    pub rejected_baggage_items: u64,
+    pub rejected_baggage_payload_bytes: u64,
+}
+
+impl TracerRetentionStats {
+    pub fn loss_observed(&self) -> bool {
+        self.spans.loss_observed() || self.rejected_baggage_items != 0
+    }
+}
+
+impl Default for Tracer {
+    fn default() -> Self {
+        Self::with_retention_limits(TracerRetentionLimits::default())
+    }
+}
+
 impl Tracer {
+    pub fn with_retention_limits(limits: TracerRetentionLimits) -> Self {
+        Self {
+            next_span: 1,
+            spans: VecDeque::new(),
+            limits,
+            retained_payload_bytes: 0,
+            retention: TracerRetentionStats::default(),
+        }
+    }
+
     pub fn start_root(
         &mut self,
         name: impl Into<String>,
@@ -412,8 +694,7 @@ impl Tracer {
             duration_ms: None,
         };
         self.next_span += 1;
-        self.spans.push_back(span.clone());
-        trim_retained_tail(&mut self.spans, DEFAULT_TRACER_SPAN_LIMIT);
+        self.retain_span(span.clone());
         span
     }
 
@@ -429,8 +710,7 @@ impl Tracer {
             duration_ms: None,
         };
         self.next_span += 1;
-        self.spans.push_back(span.clone());
-        trim_retained_tail(&mut self.spans, DEFAULT_TRACER_SPAN_LIMIT);
+        self.retain_span(span.clone());
         span
     }
 
@@ -442,15 +722,125 @@ impl Tracer {
         Some(span.clone())
     }
 
-    pub fn inject_baggage(&mut self, id: u64, key: impl Into<String>, value: impl Into<String>) {
-        if let Some(span) = self.spans.iter_mut().find(|span| span.id == id) {
-            let baggage = Arc::make_mut(&mut span.baggage);
-            baggage.insert(key.into(), value.into());
+    pub fn inject_baggage(
+        &mut self,
+        id: u64,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> bool {
+        let key = key.into();
+        let value = value.into();
+        let Some(index) = self.spans.iter().position(|span| span.id == id) else {
+            return false;
+        };
+        let span = &self.spans[index];
+        let old_payload_bytes = span.retained_payload_bytes();
+        let old_baggage_bytes = span.baggage_payload_bytes();
+        let old_value_bytes = span
+            .baggage
+            .get(&key)
+            .map_or(0, |old| key.len() + old.len());
+        let is_new = !span.baggage.contains_key(&key);
+        let new_baggage_items = span.baggage.len().saturating_add(is_new as usize);
+        let new_value_bytes = key.len().saturating_add(value.len());
+        let new_baggage_bytes = old_baggage_bytes
+            .saturating_sub(old_value_bytes)
+            .saturating_add(new_value_bytes);
+        let new_payload_bytes = old_payload_bytes
+            .saturating_sub(old_value_bytes)
+            .saturating_add(new_value_bytes);
+        let aggregate_bytes = self
+            .retained_payload_bytes
+            .saturating_sub(old_payload_bytes)
+            .saturating_add(new_payload_bytes);
+        if new_baggage_items > self.limits.max_baggage_items_per_span
+            || new_baggage_bytes > self.limits.max_baggage_payload_bytes_per_span
+            || new_payload_bytes > self.limits.spans.max_payload_bytes
+            || aggregate_bytes > self.limits.spans.max_payload_bytes
+        {
+            self.retention.rejected_baggage_items =
+                self.retention.rejected_baggage_items.saturating_add(1);
+            self.retention.rejected_baggage_payload_bytes = self
+                .retention
+                .rejected_baggage_payload_bytes
+                .saturating_add(new_value_bytes as u64);
+            return false;
         }
+        let span = &mut self.spans[index];
+        Arc::make_mut(&mut span.baggage).insert(key, value);
+        self.retained_payload_bytes = aggregate_bytes;
+        true
     }
 
     pub fn spans(&self) -> &VecDeque<Span> {
         &self.spans
+    }
+
+    pub fn retention_limits(&self) -> TracerRetentionLimits {
+        self.limits
+    }
+
+    pub fn retention(&self) -> TracerRetentionStats {
+        TracerRetentionStats {
+            spans: RetentionStats {
+                retained_items: self.spans.len(),
+                retained_payload_bytes: self.retained_payload_bytes,
+                ..self.retention.spans
+            },
+            ..self.retention
+        }
+    }
+
+    fn retain_span(&mut self, span: Span) {
+        let payload_bytes = span.retained_payload_bytes();
+        if self.limits.spans.max_items == 0
+            || payload_bytes > self.limits.spans.max_payload_bytes
+            || span.baggage.len() > self.limits.max_baggage_items_per_span
+            || span.baggage_payload_bytes() > self.limits.max_baggage_payload_bytes_per_span
+        {
+            self.retention.spans.rejected_items =
+                self.retention.spans.rejected_items.saturating_add(1);
+            self.retention.spans.rejected_payload_bytes = self
+                .retention
+                .spans
+                .rejected_payload_bytes
+                .saturating_add(payload_bytes as u64);
+            return;
+        }
+        while self.spans.len() >= self.limits.spans.max_items
+            || self.retained_payload_bytes.saturating_add(payload_bytes)
+                > self.limits.spans.max_payload_bytes
+        {
+            let Some(evicted) = self.spans.pop_front() else {
+                break;
+            };
+            let evicted_bytes = evicted.retained_payload_bytes();
+            self.retained_payload_bytes = self.retained_payload_bytes.saturating_sub(evicted_bytes);
+            self.retention.spans.evicted_items =
+                self.retention.spans.evicted_items.saturating_add(1);
+            self.retention.spans.evicted_payload_bytes = self
+                .retention
+                .spans
+                .evicted_payload_bytes
+                .saturating_add(evicted_bytes as u64);
+        }
+        self.retained_payload_bytes = self.retained_payload_bytes.saturating_add(payload_bytes);
+        self.spans.push_back(span);
+    }
+}
+
+impl Span {
+    fn baggage_payload_bytes(&self) -> usize {
+        self.baggage.iter().fold(0usize, |total, (key, value)| {
+            total.saturating_add(key.len()).saturating_add(value.len())
+        })
+    }
+
+    fn retained_payload_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.name.len())
+            .saturating_add(self.correlation_id.len())
+            .saturating_add(self.baggage_payload_bytes())
     }
 }
 
@@ -505,25 +895,14 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn record_metric_point(points: &mut VecDeque<MetricPoint>, point: MetricPoint) {
-    points.push_back(point);
-    trim_retained_tail(points, DEFAULT_METRIC_HISTORY_LIMIT);
-}
-
-fn trim_retained_tail<T>(values: &mut VecDeque<T>, limit: usize) {
-    if values.len() > limit {
-        let excess = values.len() - limit;
-        values.drain(..excess);
-    }
-}
-
 use serde::Serialize;
 
 #[cfg(test)]
 mod tests {
     use super::{
-        LogField, LogLevel, Logger, LoggerSink, Metrics, RuntimeStats, TraceContext, Tracer,
-        DEFAULT_MEMORY_LOG_LIMIT, DEFAULT_METRIC_HISTORY_LIMIT, DEFAULT_TRACER_SPAN_LIMIT,
+        LogField, LogLevel, Logger, LoggerSink, MetricRetentionLimits, Metrics, RetentionLimits,
+        RuntimeStats, TraceContext, Tracer, TracerRetentionLimits, DEFAULT_MEMORY_LOG_LIMIT,
+        DEFAULT_METRIC_HISTORY_LIMIT, DEFAULT_TRACER_SPAN_LIMIT,
     };
 
     #[test]
@@ -657,5 +1036,106 @@ mod tests {
         metrics.set_gauge("queue_depth", 7);
         assert_eq!(metrics.counter("requests"), 3);
         assert_eq!(metrics.gauge("queue_depth"), Some(7));
+    }
+
+    #[test]
+    fn logger_payload_budget_rejects_oversized_entries_and_accounts_for_loss() {
+        let sink = LoggerSink::memory_with_limits(RetentionLimits {
+            max_items: 4,
+            max_payload_bytes: 512,
+        });
+        let retained = match &sink {
+            LoggerSink::Memory(retained) => retained.clone(),
+            _ => unreachable!("memory sink expected"),
+        };
+        let mut logger = Logger::with_sinks(vec![sink]);
+        for idx in 0..10_000 {
+            logger.log(
+                LogLevel::Info,
+                format!("entry-{idx}-{}", "x".repeat(96)),
+                None,
+                Vec::new(),
+            );
+        }
+        logger.log(LogLevel::Info, "x".repeat(2048), None, Vec::new());
+
+        let retention = retained.lock().expect("memory sink lock").retention();
+        assert!(retention.retained_items <= 4);
+        assert!(retention.retained_payload_bytes <= 512);
+        assert!(retention.evicted_items > 0);
+        assert_eq!(retention.rejected_items, 1);
+        assert!(retention.loss_observed());
+    }
+
+    #[test]
+    fn metric_cardinality_and_name_payload_are_bounded_and_accounted() {
+        let mut metrics = Metrics::with_retention_limits(MetricRetentionLimits {
+            max_series: 3,
+            max_name_bytes: 16,
+            max_total_name_bytes: 24,
+            max_histogram_points_per_series: 4,
+            max_histogram_points_total: 8,
+        });
+        for idx in 0..10_000 {
+            metrics.inc_counter(&format!("m{idx}"), 1);
+        }
+        metrics.set_gauge(&"x".repeat(128), 1);
+
+        let retention = metrics.retention();
+        assert_eq!(retention.retained_series, 3);
+        assert!(retention.retained_name_bytes <= 24);
+        assert_eq!(retention.rejected_series, 9_998);
+        assert!(retention.rejected_name_bytes >= 128);
+        assert!(retention.loss_observed());
+    }
+
+    #[test]
+    fn histogram_point_budgets_preserve_a_bounded_recent_tail() {
+        let mut metrics = Metrics::with_retention_limits(MetricRetentionLimits {
+            max_series: 8,
+            max_name_bytes: 32,
+            max_total_name_bytes: 128,
+            max_histogram_points_per_series: 3,
+            max_histogram_points_total: 3,
+        });
+        for value in 0..10_000 {
+            metrics.observe_histogram("latency", value);
+        }
+        metrics.observe_histogram("other", 1);
+
+        assert_eq!(metrics.histogram("latency"), vec![9_997, 9_998, 9_999]);
+        let retention = metrics.retention();
+        assert_eq!(retention.retained_histogram_points, 3);
+        assert_eq!(retention.evicted_histogram_points, 9_997);
+        assert_eq!(retention.rejected_histogram_points, 1);
+    }
+
+    #[test]
+    fn tracer_span_and_baggage_payloads_are_bounded_and_accounted() {
+        let limits = TracerRetentionLimits {
+            spans: RetentionLimits {
+                max_items: 4,
+                max_payload_bytes: 1024,
+            },
+            max_baggage_items_per_span: 2,
+            max_baggage_payload_bytes_per_span: 16,
+        };
+        let mut tracer = Tracer::with_retention_limits(limits);
+        for idx in 0..10_000 {
+            let _ = tracer.start_root(format!("span-{idx}"), "corr");
+        }
+        let retained_id = tracer.spans().back().expect("retained span").id;
+        assert!(tracer.inject_baggage(retained_id, "a", "one"));
+        assert!(tracer.inject_baggage(retained_id, "b", "two"));
+        assert!(!tracer.inject_baggage(retained_id, "c", "three"));
+        let _ = tracer.start_root("x".repeat(2048), "corr");
+
+        let retention = tracer.retention();
+        assert!(retention.spans.retained_items <= 4);
+        assert!(retention.spans.retained_payload_bytes <= 1024);
+        assert!(retention.spans.evicted_items > 0);
+        assert_eq!(retention.spans.rejected_items, 1);
+        assert_eq!(retention.rejected_baggage_items, 1);
+        assert!(retention.loss_observed());
     }
 }
