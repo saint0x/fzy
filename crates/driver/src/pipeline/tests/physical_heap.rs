@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn native_string_interner_fails_closed_at_entry_and_payload_budgets() {
+    let root = std::env::temp_dir().join(format!(
+        "fzy-string-intern-retention-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let source = format!(
+        r#"
+{shim}
+#include <assert.h>
+
+int main(void) {{
+    alarm(20);
+    size_t entry_limit = fz_native_mem_string_intern_limit_entries();
+    size_t byte_limit = fz_native_mem_string_intern_limit_payload_bytes();
+    assert(entry_limit > 0 && byte_limit > 0);
+
+    char value[64];
+    int32_t first = 0;
+    for (int index = 0; index < 10000; index++) {{
+        int length = snprintf(value, sizeof(value), "unique-string-%08d", index);
+        assert(length > 0 && (size_t)length < sizeof(value));
+        int32_t id = fz_intern_slice(value, (size_t)length);
+        if (index == 0) {{ first = id; assert(first > 0); }}
+    }}
+
+    size_t retained_entries = fz_native_mem_string_intern_retained_entries();
+    size_t retained_bytes = fz_native_mem_string_intern_retained_payload_bytes();
+    size_t rejected_entries = fz_native_mem_string_intern_rejected_entries();
+    size_t rejected_bytes = fz_native_mem_string_intern_rejected_payload_bytes();
+    assert(retained_entries <= entry_limit);
+    assert(retained_bytes <= byte_limit);
+    assert(rejected_entries > 0 && rejected_bytes > 0);
+
+    size_t saturated_live = fz_native_mem_heap_live_bytes();
+    for (int index = 10000; index < 20000; index++) {{
+        int length = snprintf(value, sizeof(value), "unique-string-%08d", index);
+        assert(fz_intern_slice(value, (size_t)length) == 0);
+    }}
+    assert(fz_native_mem_heap_live_bytes() == saturated_live);
+    assert(fz_native_mem_string_intern_retained_entries() == retained_entries);
+    assert(fz_native_mem_string_intern_retained_payload_bytes() == retained_bytes);
+    assert(fz_native_mem_string_intern_rejected_entries() == rejected_entries + 10000);
+
+    size_t rejected_before_duplicate = fz_native_mem_string_intern_rejected_entries();
+    assert(fz_intern_slice("unique-string-00000000", 22) == first);
+    assert(fz_native_mem_string_intern_rejected_entries() == rejected_before_duplicate);
+    return 0;
+}}
+"#,
+        shim = render_native_runtime_shim(&[], &[], &[], &[])
+    );
+    let input = root.join("string-intern.c");
+    let binary = root.join("string-intern");
+    std::fs::write(&input, source).unwrap();
+    let compiled = Command::new("cc")
+        .arg(&input)
+        .args(["-O2", "-pthread", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    let entry_limited = Command::new(&binary)
+        .env("FZ_STRING_INTERN_MAX_ENTRIES", "32")
+        .env("FZ_STRING_INTERN_MAX_PAYLOAD_BYTES", "4096")
+        .status()
+        .unwrap();
+    assert!(entry_limited.success(), "{entry_limited:?}");
+    let byte_limited = Command::new(&binary)
+        .env("FZ_STRING_INTERN_MAX_ENTRIES", "100")
+        .env("FZ_STRING_INTERN_MAX_PAYLOAD_BYTES", "64")
+        .status()
+        .unwrap();
+    assert!(byte_limited.success(), "{byte_limited:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn physical_heap_reuses_storage_and_enforces_page_capacity() {
     let root = std::env::temp_dir().join(format!(
         "fzy-physical-heap-{}",

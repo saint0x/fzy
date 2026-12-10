@@ -67,6 +67,36 @@ pub(crate) const IMPORTS: &[NativeRuntimeImport] = &[
         arity: 0,
     },
     NativeRuntimeImport {
+        callee: "mem.string_intern_limit_entries",
+        symbol: "fz_native_mem_string_intern_limit_entries",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.string_intern_limit_payload_bytes",
+        symbol: "fz_native_mem_string_intern_limit_payload_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.string_intern_retained_entries",
+        symbol: "fz_native_mem_string_intern_retained_entries",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.string_intern_retained_payload_bytes",
+        symbol: "fz_native_mem_string_intern_retained_payload_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.string_intern_rejected_entries",
+        symbol: "fz_native_mem_string_intern_rejected_entries",
+        arity: 0,
+    },
+    NativeRuntimeImport {
+        callee: "mem.string_intern_rejected_payload_bytes",
+        symbol: "fz_native_mem_string_intern_rejected_payload_bytes",
+        arity: 0,
+    },
+    NativeRuntimeImport {
         callee: "mem.is_null",
         symbol: "fz_native_mem_is_null",
         arity: 1,

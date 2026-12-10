@@ -1007,6 +1007,12 @@ pub fn runtime_intrinsic_names() -> &'static [&'static str] {
         "mem.heap_live_bytes",
         "mem.heap_peak_live_bytes",
         "mem.heap_peak_reserved_bytes",
+        "mem.string_intern_limit_entries",
+        "mem.string_intern_limit_payload_bytes",
+        "mem.string_intern_retained_entries",
+        "mem.string_intern_retained_payload_bytes",
+        "mem.string_intern_rejected_entries",
+        "mem.string_intern_rejected_payload_bytes",
         "mem.alloc_zeroed",
         "mem.alloc_aligned",
         "mem.live_bytes",
@@ -1763,7 +1769,13 @@ pub fn runtime_call_signature(name: &str) -> Option<(Vec<Type>, Type)> {
         | "mem.heap_reserved_bytes"
         | "mem.heap_live_bytes"
         | "mem.heap_peak_live_bytes"
-        | "mem.heap_peak_reserved_bytes" => (vec![], usize_ty),
+        | "mem.heap_peak_reserved_bytes"
+        | "mem.string_intern_limit_entries"
+        | "mem.string_intern_limit_payload_bytes"
+        | "mem.string_intern_retained_entries"
+        | "mem.string_intern_retained_payload_bytes"
+        | "mem.string_intern_rejected_entries"
+        | "mem.string_intern_rejected_payload_bytes" => (vec![], usize_ty),
         "alloc" | "mem.alloc_zeroed" => (vec![usize_ty], ptr_u8.clone()),
         "mem.alloc_aligned" => (vec![usize_ty.clone(), usize_ty], ptr_u8.clone()),
         "mem.live_bytes" | "mem.peak_bytes" | "mem.live_allocations" => (vec![], usize_ty),

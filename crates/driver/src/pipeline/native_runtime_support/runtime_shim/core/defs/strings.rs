@@ -1,5 +1,36 @@
 pub(super) fn section() -> &'static str {
     r#"
+static size_t fz_string_limit_from_env(const char* name, size_t fallback, size_t maximum) {
+  const char* raw = getenv(name);
+  if (raw == NULL || raw[0] == '\0' || raw[0] == '-') {
+    return fallback > maximum ? maximum : fallback;
+  }
+  errno = 0;
+  char* end = NULL;
+  unsigned long long parsed = strtoull(raw, &end, 10);
+  if (errno == ERANGE || end == raw || end == NULL || *end != '\0') {
+    return fallback > maximum ? maximum : fallback;
+  }
+  if (parsed > (unsigned long long)maximum) {
+    return maximum;
+  }
+  return (size_t)parsed;
+}
+
+static void fz_string_limits_bootstrap(void) {
+  size_t maximum_dynamic_entries = fz_string_literal_count >= INT32_MAX - 1
+      ? 0
+      : (size_t)(INT32_MAX - fz_string_literal_count - 1);
+  fz_dynamic_string_max_entries = fz_string_limit_from_env(
+      "FZ_STRING_INTERN_MAX_ENTRIES",
+      FZ_DEFAULT_STRING_INTERN_MAX_ENTRIES,
+      maximum_dynamic_entries);
+  fz_dynamic_string_max_payload_bytes = fz_string_limit_from_env(
+      "FZ_STRING_INTERN_MAX_PAYLOAD_BYTES",
+      FZ_DEFAULT_STRING_INTERN_MAX_PAYLOAD_BYTES,
+      SIZE_MAX);
+}
+
 static int fz_dynamic_strings_reserve_unlocked(int32_t need) {
   if (need < 0) {
     return -1;
@@ -39,7 +70,7 @@ static int fz_string_index_rehash_unlocked(int32_t need_entries) {
     min_capacity = 16;
   }
   int32_t target = min_capacity;
-  while ((need_entries * 10) >= (target * 7)) {
+  while ((size_t)need_entries * 10 >= (size_t)target * 7) {
     if (target > (INT32_MAX / 2)) {
       return -1;
     }
@@ -157,6 +188,7 @@ static void fz_string_index_insert_unlocked(int32_t id, const char* value, uint3
 }
 
 static void fz_string_index_bootstrap(void) {
+  (void)pthread_once(&fz_string_limits_once, fz_string_limits_bootstrap);
   pthread_rwlock_wrlock(&fz_string_lock);
   if (fz_string_index_rehash_unlocked(fz_string_literal_count + 1) != 0) {
     pthread_rwlock_unlock(&fz_string_lock);
@@ -190,13 +222,29 @@ static int32_t fz_intern_owned(char* owned) {
     return 0;
   }
   (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
-  uint32_t hash = fz_string_hash_bytes(owned, strlen(owned));
+  size_t payload_bytes = strlen(owned) + 1;
+  uint32_t hash = fz_string_hash_bytes(owned, payload_bytes - 1);
   pthread_rwlock_wrlock(&fz_string_lock);
   int32_t existing_id = fz_find_string_cstr_unlocked(owned, hash);
   if (existing_id != 0) {
     pthread_rwlock_unlock(&fz_string_lock);
     free(owned);
     return existing_id;
+  }
+  if ((size_t)fz_dynamic_string_count >= fz_dynamic_string_max_entries
+      || payload_bytes > fz_dynamic_string_max_payload_bytes
+      || fz_dynamic_string_payload_bytes > fz_dynamic_string_max_payload_bytes - payload_bytes) {
+    if (fz_dynamic_string_rejected_entries != UINT64_MAX) {
+      fz_dynamic_string_rejected_entries++;
+    }
+    if (UINT64_MAX - fz_dynamic_string_rejected_payload_bytes < payload_bytes) {
+      fz_dynamic_string_rejected_payload_bytes = UINT64_MAX;
+    } else {
+      fz_dynamic_string_rejected_payload_bytes += (uint64_t)payload_bytes;
+    }
+    pthread_rwlock_unlock(&fz_string_lock);
+    free(owned);
+    return 0;
   }
   if (fz_dynamic_strings_reserve_unlocked(fz_dynamic_string_count + 1) != 0) {
     pthread_rwlock_unlock(&fz_string_lock);
@@ -211,6 +259,7 @@ static int32_t fz_intern_owned(char* owned) {
   int32_t index = fz_dynamic_string_count;
   fz_dynamic_strings[index] = owned;
   fz_dynamic_string_count++;
+  fz_dynamic_string_payload_bytes += payload_bytes;
   int32_t id = fz_string_literal_count + index + 1;
   fz_string_index_insert_unlocked(id, owned, hash);
   pthread_rwlock_unlock(&fz_string_lock);

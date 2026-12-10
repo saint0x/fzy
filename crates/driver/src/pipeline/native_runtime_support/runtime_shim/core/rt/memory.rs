@@ -112,15 +112,70 @@ void fz_native_mem_unfreeze(void) {
 }
 
 int32_t fz_native_mem_heap_stats_json(void) {
-  char buffer[512];
+  char buffer[1024];
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
   pthread_mutex_lock(&fz_heap_lock);
   int length = snprintf(buffer, sizeof(buffer),
-    "{\"limit_bytes\":%zu,\"reserved_bytes\":%zu,\"live_bytes\":%zu,\"peak_live_bytes\":%zu,\"peak_reserved_bytes\":%zu,\"live_allocations\":%zu,\"growth_frozen\":%s}",
+    "{\"limit_bytes\":%zu,\"reserved_bytes\":%zu,\"live_bytes\":%zu,\"peak_live_bytes\":%zu,\"peak_reserved_bytes\":%zu,\"live_allocations\":%zu,\"growth_frozen\":%s,\"string_intern\":{\"limit_entries\":%zu,\"limit_payload_bytes\":%zu,\"retained_entries\":%d,\"retained_payload_bytes\":%zu,\"rejected_entries\":%llu,\"rejected_payload_bytes\":%llu}}",
     fz_heap_limit, fz_heap_reserved, fz_heap_live, fz_heap_peak_live,
-    fz_heap_peak_reserved, fz_heap_allocations, fz_heap_growth_frozen ? "true" : "false");
+    fz_heap_peak_reserved, fz_heap_allocations, fz_heap_growth_frozen ? "true" : "false",
+    fz_dynamic_string_max_entries, fz_dynamic_string_max_payload_bytes,
+    fz_dynamic_string_count, fz_dynamic_string_payload_bytes,
+    (unsigned long long)fz_dynamic_string_rejected_entries,
+    (unsigned long long)fz_dynamic_string_rejected_payload_bytes);
   pthread_mutex_unlock(&fz_heap_lock);
+  pthread_rwlock_unlock(&fz_string_lock);
   if (length < 0 || (size_t)length >= sizeof(buffer)) abort();
   return fz_intern_slice(buffer, (size_t)length);
+}
+
+uintptr_t fz_native_mem_string_intern_limit_entries(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  size_t value = fz_dynamic_string_max_entries;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
+}
+
+uintptr_t fz_native_mem_string_intern_limit_payload_bytes(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  size_t value = fz_dynamic_string_max_payload_bytes;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
+}
+
+uintptr_t fz_native_mem_string_intern_retained_entries(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  size_t value = (size_t)fz_dynamic_string_count;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
+}
+
+uintptr_t fz_native_mem_string_intern_retained_payload_bytes(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  size_t value = fz_dynamic_string_payload_bytes;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
+}
+
+uintptr_t fz_native_mem_string_intern_rejected_entries(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  uint64_t value = fz_dynamic_string_rejected_entries;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
+}
+
+uintptr_t fz_native_mem_string_intern_rejected_payload_bytes(void) {
+  (void)pthread_once(&fz_string_index_once, fz_string_index_bootstrap);
+  pthread_rwlock_rdlock(&fz_string_lock);
+  uint64_t value = fz_dynamic_string_rejected_payload_bytes;
+  pthread_rwlock_unlock(&fz_string_lock);
+  return (uintptr_t)value;
 }
 
 int32_t fz_native_mem_is_null(uintptr_t ptr) { return ptr == 0; }

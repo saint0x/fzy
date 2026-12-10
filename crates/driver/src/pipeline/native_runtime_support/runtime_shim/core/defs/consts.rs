@@ -26,15 +26,23 @@ pub(super) fn section() -> &'static str {
 #define FZ_INITIAL_BYTES_CAPACITY 8192
 #define FZ_MAX_NET_POLL_WATCHES 256
 #define FZ_INITIAL_STRING_INDEX_CAPACITY 65536
+#define FZ_DEFAULT_STRING_INTERN_MAX_ENTRIES 1048576
+#define FZ_DEFAULT_STRING_INTERN_MAX_PAYLOAD_BYTES (256 * 1024 * 1024)
 
 static char** fz_dynamic_strings = NULL;
 static int32_t fz_dynamic_string_count = 0;
 static int32_t fz_dynamic_string_capacity = 0;
+static size_t fz_dynamic_string_payload_bytes = 0;
+static size_t fz_dynamic_string_max_entries = FZ_DEFAULT_STRING_INTERN_MAX_ENTRIES;
+static size_t fz_dynamic_string_max_payload_bytes = FZ_DEFAULT_STRING_INTERN_MAX_PAYLOAD_BYTES;
+static uint64_t fz_dynamic_string_rejected_entries = 0;
+static uint64_t fz_dynamic_string_rejected_payload_bytes = 0;
 static int32_t* fz_string_index_ids = NULL;
 static uint32_t* fz_string_index_hashes = NULL;
 static int32_t fz_string_index_capacity = 0;
 static pthread_rwlock_t fz_string_lock = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_once_t fz_string_index_once = PTHREAD_ONCE_INIT;
+static pthread_once_t fz_string_limits_once = PTHREAD_ONCE_INIT;
 
 static int fz_listener_fd = -1;
 static pthread_mutex_t fz_listener_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -365,6 +373,7 @@ static int32_t fz_find_string_slice_unlocked(const char* value, size_t len, uint
 static int32_t fz_find_string_cstr_unlocked(const char* value, uint32_t hash);
 static void fz_string_index_insert_unlocked(int32_t id, const char* value, uint32_t hash);
 static void fz_string_index_bootstrap(void);
+static void fz_string_limits_bootstrap(void);
 static int32_t fz_bytes_alloc(void);
 static fz_bytes_state* fz_bytes_get(int32_t handle);
 static void fz_bytes_reset(fz_bytes_state* bytes);

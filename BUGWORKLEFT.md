@@ -17,6 +17,8 @@ Scope decisions already made:
   - [x] Bound deterministic-executor task traces by configurable event-count and retained-payload budgets; retain a deterministic tail and expose explicit eviction/rejection accounting with saturation soak coverage.
   - [x] Bound observability cardinality and retained payload bytes with explicit saturation/loss accounting and soak coverage for logs, metrics, spans, and baggage.
   - [ ] Bound compiler/runtime intern tables with explicit saturation/loss accounting and long-lived unique-value soak coverage.
+    - [x] Bound the shared native-runtime string interner with configurable entry/payload ceilings, fail-closed admission, allocation-free saturation counters, and entry/byte-limit soak coverage; duplicate IDs remain stable after saturation on both native backends.
+    - [ ] Bound long-lived compiler process caches by entry/payload budgets with deterministic eviction and explicit retention accounting.
   - [ ] Bound accumulated diagnostics with explicit saturation/loss accounting and long-lived failure-path soak coverage.
 - [ ] Define and enforce memory contracts for capability providers, worker/thread stacks, foreign calls, GPU allocations, static storage, and other resources outside the managed heap. Reports must distinguish each resource class and must never imply that managed-heap limits equal RSS limits.
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
