@@ -11,7 +11,7 @@ Scope decisions already made:
 
 ## P0: Memory accounting and safety
 
-- [ ] Bound telemetry, trace, intern, and diagnostic retention so long-running processes cannot grow outside the managed-memory contract.
+- [x] Bound telemetry, trace, intern, and diagnostic retention so long-running processes cannot grow outside the managed-memory contract.
   - [x] Bound scenario, fuzz, and distributed-exploration diagnostic event traces by configurable event-count and serialized-byte budgets; retain a deterministic tail and record machine-readable loss accounting in trace files and findings.
   - [x] Bound replay-critical scenario and distributed-exploration decision logs with configurable fail-closed count/byte budgets; incomplete traces are marked, rejected by strict verification, and refused by replay rather than silently truncated.
   - [x] Bound deterministic-executor task traces by configurable event-count and retained-payload budgets; retain a deterministic tail and expose explicit eviction/rejection accounting with saturation soak coverage.
@@ -19,7 +19,7 @@ Scope decisions already made:
   - [x] Bound compiler/runtime intern tables with explicit saturation/loss accounting and long-lived unique-value soak coverage.
     - [x] Bound the shared native-runtime string interner with configurable entry/payload ceilings, fail-closed admission, allocation-free saturation counters, and entry/byte-limit soak coverage; duplicate IDs remain stable after saturation on both native backends.
     - [x] Bound long-lived compiler process caches by configurable entry/estimated-payload budgets with deterministic insertion-order eviction, public retention snapshots, and 10,000-entry saturation coverage.
-  - [ ] Bound accumulated diagnostics with explicit saturation/loss accounting and long-lived failure-path soak coverage.
+  - [x] Bound accumulated diagnostics with configurable count/estimated-payload ceilings, root-cause-prefix retention, post-enrichment remeasurement, explicit machine-readable loss accounting, and 10,000-failure soak coverage across parser, verifier, and driver paths.
 - [ ] Define and enforce memory contracts for capability providers, worker/thread stacks, foreign calls, GPU allocations, static storage, and other resources outside the managed heap. Reports must distinguish each resource class and must never imply that managed-heap limits equal RSS limits.
 - [ ] Complete checked-arithmetic and ownership auditing across every runtime allocation, growth, resize, serialization, collection, string, channel, task, HTTP/RPC/SSE, and GPU path.
 - [ ] Finish the manual-memory surface end to end: allocation families, alignment, zeroing, resizing, ownership transfer, free, null/failure behavior, provenance, double-free/use-after-free prevention, freeze interaction, unsafe boundaries, diagnostics, and both-backend ABI parity.

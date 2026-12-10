@@ -1,4 +1,4 @@
-use diagnostics::{Diagnostic, Severity};
+use diagnostics::{DiagnosticBuffer, Severity};
 
 mod ffi;
 mod unsafe_contracts;
@@ -15,7 +15,7 @@ pub struct VerifyPolicy {
 
 #[derive(Debug, Clone, Default)]
 pub struct VerifyReport {
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: DiagnosticBuffer,
 }
 
 impl VerifyReport {

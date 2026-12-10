@@ -21,7 +21,7 @@ impl Parser {
         Self {
             tokens,
             pos: 0,
-            diagnostics: Vec::new(),
+            diagnostics: DiagnosticBuffer::default(),
             module: Module {
                 name: module_name.to_string(),
                 items: Vec::new(),

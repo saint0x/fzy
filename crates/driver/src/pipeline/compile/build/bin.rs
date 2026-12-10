@@ -94,6 +94,7 @@ pub fn compile_file_with_backend(
     diagnostic_details.extend(kernel_ir_diagnostics);
     diagnostic_details.extend(gpu_backend_diagnostics);
     normalize_diagnostics_for_path(&resolved.source_path, &mut diagnostic_details);
+    let (diagnostic_details, _) = diagnostics::retain_diagnostics(diagnostic_details);
     let output = if status == "ok" {
         let output = emit_native_artifact(
             &lowered.fir,
@@ -228,6 +229,7 @@ pub fn compile_file_incremental_with_backend(
     diagnostic_details.extend(gpu_backend_diagnostics);
     normalize_diagnostics_for_path(&snapshot_resolved.source_path, &mut diagnostic_details);
     remap_snapshot_diagnostic_paths(&snapshot, &mut diagnostic_details);
+    let (diagnostic_details, _) = diagnostics::retain_diagnostics(diagnostic_details);
     let module_plans =
         build_incremental_module_plans(&parsed, &lowered.fir, &snapshot_resolved.project_root);
     let (output, incremental) = if status == "ok" {

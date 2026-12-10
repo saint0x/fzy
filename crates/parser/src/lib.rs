@@ -1,5 +1,5 @@
 use ast::{BinaryOp, Expr, MatchArm, Module, Pattern, Stmt, Type, UnaryOp};
-use diagnostics::{assign_stable_codes, Diagnostic, DiagnosticDomain, Severity};
+use diagnostics::{assign_stable_codes, Diagnostic, DiagnosticBuffer, DiagnosticDomain, Severity};
 
 #[path = "parser/lex.rs"]
 mod lex;
@@ -164,7 +164,7 @@ pub fn parse_type_text(source: &str) -> Result<Type, Vec<Diagnostic>> {
 
     if !diagnostics.is_empty() {
         assign_stable_codes(&mut diagnostics, DiagnosticDomain::Parser);
-        return Err(diagnostics);
+        return Err(diagnostics.into_vec());
     }
 
     parsed.ok_or_else(|| {
@@ -264,7 +264,7 @@ pub fn analyze_module(source: &str, module_name: &str) -> ModuleAnalysis {
     }
     ModuleAnalysis {
         module: Some(module),
-        diagnostics,
+        diagnostics: diagnostics.into_vec(),
         identifiers,
         function_declarations,
     }
@@ -273,7 +273,7 @@ pub fn analyze_module(source: &str, module_name: &str) -> ModuleAnalysis {
 pub(crate) struct Parser {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) diagnostics: DiagnosticBuffer,
     pub(crate) module: Module,
     pub(crate) pending_repr: Option<String>,
     pub(crate) pending_ffi_panic: Option<String>,

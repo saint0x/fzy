@@ -1852,6 +1852,17 @@ mod tests {
         let source = include_str!("../../../../core/src/log.fzy");
         parse(source, "log").expect("embedded core.log module should parse");
     }
+
+    #[test]
+    fn malformed_source_diagnostics_are_bounded_and_report_saturation() {
+        let source = "@".repeat(10_000);
+        let diagnostics = parse(&source, "diagnostic_soak").expect_err("parse should fail");
+        assert!(diagnostics.len() <= 4096);
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("N-DIAGNOSTIC-RETENTION")
+                && diagnostic.message.contains("rejected_items=")
+        }));
+    }
 }
 
 #[test]

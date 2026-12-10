@@ -380,6 +380,28 @@ fn verify_accepts_dynamic_string_data_plane_calls_on_native_backend() {
 }
 
 #[test]
+fn verify_bounds_accumulated_malformed_source_diagnostics() {
+    let file_name = format!(
+        "fozzylang-diagnostic-retention-{}.fzy",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(file_name);
+    std::fs::write(&path, "@".repeat(10_000)).expect("temp source should be written");
+
+    let output = verify_file(&path).expect("verify should return bounded diagnostics");
+    assert!(output.diagnostic_details.len() <= 4096);
+    assert!(output.diagnostic_details.iter().any(|diagnostic| {
+        diagnostic.code.as_deref() == Some("N-DIAGNOSTIC-RETENTION")
+            && diagnostic.message.contains("rejected_items=")
+    }));
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn verify_accepts_foldable_string_data_plane_calls_on_native_backend() {
     let file_name = format!(
         "fozzylang-native-foldable-str-data-plane-supported-{}.fzy",

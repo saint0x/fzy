@@ -65,7 +65,7 @@ pub(crate) struct Lexer<'a> {
     source: &'a str,
     line: usize,
     col: usize,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) diagnostics: DiagnosticBuffer,
     pub(crate) identifiers: Vec<IdentifierLexeme>,
 }
 
@@ -76,7 +76,7 @@ impl<'a> Lexer<'a> {
             source,
             line: 1,
             col: 1,
-            diagnostics: Vec::new(),
+            diagnostics: DiagnosticBuffer::default(),
             identifiers: Vec::new(),
         }
     }

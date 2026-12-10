@@ -439,6 +439,7 @@ pub(super) fn run_non_scenario_test_plan(
         &mut verify_diagnostics,
         diagnostics::DiagnosticDomain::Driver,
     );
+    let (verify_diagnostics, _) = verify_diagnostics.into_parts();
     let diagnostics = verify_diagnostics.len();
     let has_errors = verify_diagnostics
         .iter()
@@ -710,7 +711,7 @@ pub(super) fn run_non_scenario_test_plan(
 pub(super) fn suppress_transitive_unsafe_summary_for_architecture_root(
     source_path: &Path,
     _module: &ast::Module,
-    diagnostics: &mut Vec<diagnostics::Diagnostic>,
+    diagnostics: &mut diagnostics::DiagnosticBuffer,
 ) {
     let is_architecture_root = source_path
         .file_name()

@@ -377,6 +377,7 @@ pub(super) fn lint_command(path: &Path, tier: &str, format: Format) -> Result<St
     } else {
         items.extend(production_lint_findings(path)?);
     }
+    let (items, _) = diagnostics::retain_diagnostics(items);
     let errors = items
         .iter()
         .filter(|diagnostic| matches!(diagnostic.severity, diagnostics::Severity::Error))
@@ -493,7 +494,7 @@ pub(super) fn walk_fzy_files(root: &Path) -> Result<Vec<PathBuf>> {
 
 pub(super) fn pedantic_lint_findings(path: &Path) -> Result<Vec<diagnostics::Diagnostic>> {
     let sources = collect_lint_sources(path)?;
-    let mut out = Vec::new();
+    let mut out = diagnostics::DiagnosticBuffer::default();
     for (file, text) in sources {
         if text.contains("discard ") && !text.contains("requires ") {
             out.push(
@@ -520,7 +521,7 @@ pub(super) fn pedantic_lint_findings(path: &Path) -> Result<Vec<diagnostics::Dia
         }
     }
     diagnostics::assign_stable_codes(&mut out, diagnostics::DiagnosticDomain::Driver);
-    Ok(out)
+    Ok(out.into_vec())
 }
 
 pub(super) fn compat_lint_findings(path: &Path) -> Result<Vec<diagnostics::Diagnostic>> {

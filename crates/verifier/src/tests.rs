@@ -121,6 +121,22 @@ fn base_module() -> fir::FirModule {
     }
 }
 
+#[test]
+fn verifier_diagnostics_are_bounded_and_report_saturation() {
+    let mut module = base_module();
+    module.unknown_effects = (0..10_000)
+        .map(|index| format!("unknown_capability_{index}"))
+        .collect();
+    let report = verify(&module);
+    let (diagnostics, retention) = report.diagnostics.into_parts();
+    assert!(diagnostics.len() <= 4096);
+    assert!(retention.rejected_items > 0);
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.code.as_deref() == Some("N-DIAGNOSTIC-RETENTION")
+            && diagnostic.message.contains("rejected_items=")
+    }));
+}
+
 fn extern_c_function(
     name: &str,
     params: Vec<ast::Param>,

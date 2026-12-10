@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ast::{BinaryOp, ExecutionSpace, Expr, Param, Stmt, Type, UnaryOp};
-use diagnostics::{Diagnostic, Severity};
+use diagnostics::{Diagnostic, DiagnosticBuffer, Severity};
 
 #[derive(Debug, Clone)]
 pub struct KernelModule {
@@ -283,14 +283,14 @@ pub fn lower(module: &hir::TypedModule) -> Result<KernelModule, Vec<Diagnostic>>
 
     let reachable = collect_reachable_gpu_functions(module, &function_map, &kernels);
     let mut functions = Vec::new();
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = DiagnosticBuffer::default();
     for name in reachable {
         let Some(function) = function_map.get(&name) else {
             continue;
         };
         match lower_function(function, &function_map) {
             Ok(function) => functions.push(function),
-            Err(mut errors) => diagnostics.append(&mut errors),
+            Err(errors) => diagnostics.extend(errors),
         }
     }
     if diagnostics.is_empty() {
@@ -306,7 +306,7 @@ pub fn lower(module: &hir::TypedModule) -> Result<KernelModule, Vec<Diagnostic>>
             functions,
         })
     } else {
-        Err(diagnostics)
+        Err(diagnostics.into_vec())
     }
 }
 
@@ -586,7 +586,7 @@ fn lower_function(
     function: &hir::TypedFunction,
     function_map: &BTreeMap<String, &hir::TypedFunction>,
 ) -> Result<KernelFunction, Vec<Diagnostic>> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = DiagnosticBuffer::default();
     if function.is_async {
         diagnostics.push(lowering_error(
             function,
@@ -648,7 +648,7 @@ fn lower_function(
             body,
         })
     } else {
-        Err(diagnostics)
+        Err(diagnostics.into_vec())
     }
 }
 
@@ -1018,7 +1018,7 @@ fn lower_stmts(
     stmts: &[Stmt],
     function_map: &BTreeMap<String, &hir::TypedFunction>,
     scope: &BTreeMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut DiagnosticBuffer,
 ) -> Vec<KernelStmt> {
     let mut out = Vec::new();
     for stmt in stmts {
@@ -1035,7 +1035,7 @@ fn lower_stmt(
     stmt: &Stmt,
     function_map: &BTreeMap<String, &hir::TypedFunction>,
     scope: &BTreeMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut DiagnosticBuffer,
 ) -> Option<KernelStmt> {
     match stmt {
         Stmt::Let {
@@ -1140,7 +1140,7 @@ fn lower_stmt_expr(
     expr: &Expr,
     function_map: &BTreeMap<String, &hir::TypedFunction>,
     scope: &BTreeMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut DiagnosticBuffer,
 ) -> Option<KernelStmt> {
     match expr {
         Expr::Call { callee, args } if base_callee(callee) == "__index_assign" => {
@@ -1191,7 +1191,7 @@ fn lower_expr(
     expr: &Expr,
     function_map: &BTreeMap<String, &hir::TypedFunction>,
     scope: &BTreeMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut DiagnosticBuffer,
 ) -> Option<KernelExpr> {
     match expr {
         Expr::Int(value) => Some(KernelExpr::Int(*value)),

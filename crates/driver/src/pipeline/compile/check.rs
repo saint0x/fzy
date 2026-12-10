@@ -59,6 +59,7 @@ pub(crate) fn validate_file_with_root_source(
                 &mut diagnostics,
                 diagnostics::DiagnosticDomain::Driver,
             );
+            let (diagnostics, _) = diagnostics::retain_diagnostics(diagnostics);
             return Ok(Output {
                 module: module_name.to_string(),
                 nodes: 0,
@@ -146,6 +147,7 @@ pub(crate) fn validate_file_with_root_source(
     );
     enrich_diagnostics_context(&mut diagnostics);
     diagnostics::assign_stable_codes(&mut diagnostics, diagnostics::DiagnosticDomain::Driver);
+    let (diagnostics, _) = diagnostics::retain_diagnostics(diagnostics);
 
     Ok(Output {
         module: lowered.fir.name.clone(),
@@ -264,6 +266,7 @@ pub fn emit_ir(path: &Path, backend: Option<&str>) -> Result<Output> {
                 &mut diagnostics,
                 diagnostics::DiagnosticDomain::Driver,
             );
+            let (diagnostics, _) = diagnostics::retain_diagnostics(diagnostics);
             return Ok(Output {
                 module: module_name.to_string(),
                 nodes: 0,
@@ -294,6 +297,7 @@ pub fn emit_ir(path: &Path, backend: Option<&str>) -> Result<Output> {
     }
     enrich_diagnostics_context(&mut diagnostics);
     diagnostics::assign_stable_codes(&mut diagnostics, diagnostics::DiagnosticDomain::Driver);
+    let (diagnostics, _) = diagnostics::retain_diagnostics(diagnostics);
     let mut backend_ir = String::new();
     for backend_kind in selected_emit_ir_backends(backend)? {
         let (label, ir) = match backend_kind {
